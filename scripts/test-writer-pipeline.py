@@ -796,7 +796,16 @@ class PipelineTests(unittest.TestCase):
         self.assertIn('## 作者已定', world_text)
         self.assertIn('核心梗三层与金手指', world_text)
         self.assertNotIn('## 主会话：立项与调度', world_text)
-        self.assertIn('按下附「新增物三级」属问作者', world_text)
+        self.assertIn('改按先问作者（不同于下附三级的补上并记下）', world_text)
+        # 开书分轮讨论：定设定照「作者已定」逐轮结论展开、不另起核心角色；卷纲照作者确认过的段落骨架展开。
+        self.assertIn('不改名、不另起核心角色或宿敌', world_text)
+        self.assertIn('不自行落档', world_text)
+        self.assertIn('标「（作者定）」', world_text)
+        self.assertIn('没标的项列候选', world_text)
+        vol_text = Path(vol_with_pack['brief']).read_text(encoding='utf-8')
+        self.assertIn('.story/work/卷纲骨架/第1卷.md', vol_text)
+        self.assertIn('伏笔表照写', vol_text)
+        self.assertIn('不改段数、章节区间与大高潮位置', vol_text)
         # 定设定多一份全书梗概：任务包点名要写它，模板随包，结局一节写明可空。
         self.assertIn('`设定/全书梗概.md`', world_text)
         self.assertIn('## 结局（目前的设想，可空）', world_text)
