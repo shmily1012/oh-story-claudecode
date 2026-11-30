@@ -43,6 +43,7 @@
             <span class="status-dot" aria-hidden="true"></span>
             <span>连接中</span>
           </div>
+          <button id="logoutButton" class="secondary-button logout-button" type="button" title="退出这台设备的访问" hidden>退出</button>
           <button id="refreshButton" class="icon-button" type="button" title="刷新工作区" aria-label="刷新工作区">
             <svg viewBox="0 0 24 24" aria-hidden="true">
               <path d="M20 6v5h-5"></path>
@@ -146,6 +147,21 @@
 
               <div class="editor-actions">
                 <button
+                  id="reviewButton"
+                  class="review-toggle"
+                  type="button"
+                  title="查看本文批注"
+                  aria-label="批注"
+                  aria-controls="reviewPanel"
+                  aria-expanded="false"
+                >
+                  <svg viewBox="0 0 24 24" aria-hidden="true">
+                    <path d="M4.5 5.5h15v10h-8l-4 3.5v-3.5h-3z"></path>
+                  </svg>
+                  <span>批注</span>
+                  <b id="reviewCount" hidden>0</b>
+                </button>
+                <button
                   id="deleteButton"
                   class="icon-button document-delete-button"
                   type="button"
@@ -182,6 +198,18 @@
                 <textarea id="editorInput" spellcheck="true"></textarea>
               </div>
               <article id="previewPane" class="preview-pane" aria-label="Markdown 预览" hidden></article>
+              <aside id="reviewPanel" class="review-panel" aria-labelledby="reviewTitle" hidden>
+                <header>
+                  <h3 id="reviewTitle">本文批注</h3>
+                  <button id="reviewCloseButton" class="icon-button" type="button" title="收起批注" aria-label="收起批注">
+                    <svg viewBox="0 0 24 24" aria-hidden="true">
+                      <path d="m6 6 12 12M18 6 6 18"></path>
+                    </svg>
+                  </button>
+                </header>
+                <p class="review-hint">在预览里点一段文字，就能标「同意」或「要改」，可以附一句备注。</p>
+                <ol id="reviewList" class="review-list"></ol>
+              </aside>
             </div>
 
             <footer class="editor-footer">

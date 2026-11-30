@@ -179,7 +179,7 @@ npx skills add zenstory-ai/oh-story-claudecode -y -g
 
 ### 本地工作台与封面生成
 
-运行 `/story dashboard`（Codex 用 `$story dashboard`）打开本地网页工作台，浏览拆文库与书稿目录，支持搜索、Markdown 预览、编辑保存与浅色/深色主题。服务仅监听 `127.0.0.1`，书稿不上传。
+运行 `/story dashboard`（Codex 用 `$story dashboard`）打开本地网页工作台，浏览拆文库与书稿目录，支持搜索、Markdown 预览、编辑保存与浅色/深色主题。服务默认仅监听 `127.0.0.1`，书稿不上传；想在同一网络的手机/平板上看稿时，可让 agent 用局域网模式启动，其他设备凭启动时显示的口令只能阅读和给段落标「同意」/「要改」，批注另存，之后说“处理批注”即可让 agent 按批注改稿。
 
 | 工作台 | `/story-cover` 生成的封面 |
 |---|---|
