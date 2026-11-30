@@ -45,6 +45,11 @@ const state = {
   expandedDirs: new Set(),
   revealTreePath: null,
   collapsedDirs: new Set(),
+  // 局域网里的其他设备只能阅读和批注；由服务端按连接来源决定。
+  readOnly: false,
+  network: false,
+  review: { path: null, version: null, items: [] },
+  reviewSequence: 0,
 };
 
 const elements = {
@@ -85,6 +90,12 @@ const elements = {
   toastRegion: document.querySelector("#toastRegion"),
   conflictDialog: document.querySelector("#conflictDialog"),
   reloadConflictButton: document.querySelector("#reloadConflictButton"),
+  reviewButton: document.querySelector("#reviewButton"),
+  reviewCount: document.querySelector("#reviewCount"),
+  reviewPanel: document.querySelector("#reviewPanel"),
+  reviewList: document.querySelector("#reviewList"),
+  reviewCloseButton: document.querySelector("#reviewCloseButton"),
+  logoutButton: document.querySelector("#logoutButton"),
   truncationNotice: null,
 };
 
@@ -113,6 +124,10 @@ async function requestJson(url, options) {
     payload = null;
   }
 
+  if (response.status === 401 && payload?.error?.code === "passphrase_required") {
+    // 服务重启后口令会变，回到首页重新输入。
+    window.location.assign("/");
+  }
   if (!response.ok) {
     throw new ApiError(
       response.status,
@@ -120,7 +135,7 @@ async function requestJson(url, options) {
       payload?.error?.message || `请求失败（${response.status}）`,
     );
   }
-  setConnection("online", "仅本机");
+  setConnection("online", state.readOnly ? "局域网 · 只读" : state.network ? "已开局域网" : "仅本机");
   return payload;
 }
 
@@ -542,6 +557,7 @@ async function loadWorkspace({ announce = false } = {}) {
   setConnection("", "连接中");
   try {
     state.workspace = await requestJson("/api/workspace");
+    applyAccess(state.workspace.access);
     chapterDirectoryCache.clear();
     if (state.activeFile) void updateNextChapter();
     state.searchResults = [];
@@ -565,6 +581,16 @@ async function loadWorkspace({ announce = false } = {}) {
     elements.fileTree.replaceChildren(message);
     showToast(error.message, "error");
   }
+}
+
+function applyAccess(access = {}) {
+  state.readOnly = Boolean(access.readOnly);
+  state.network = Boolean(access.network);
+  document.body.classList.toggle("read-only", state.readOnly);
+  elements.editorInput.readOnly = state.readOnly;
+  elements.logoutButton.hidden = !state.readOnly;
+  setConnection("online", state.readOnly ? "局域网 · 只读" : state.network ? "已开局域网" : "仅本机");
+  if (state.readOnly && state.mode !== "preview" && state.activeFile) setMode("preview");
 }
 
 function confirmDiscard() {
@@ -791,7 +817,7 @@ async function restoreViewState() {
   // 显式链接优先于这个工作区上次打开的文稿。
   const linked = ["view", "file", "mode"].some((key) => params.has(key));
   const file = linked ? params.get("file") : saved.file;
-  const mode = (linked ? params.get("mode") : saved.mode) === "preview" ? "preview" : "edit";
+  const mode = state.readOnly || (linked ? params.get("mode") : saved.mode) === "preview" ? "preview" : "edit";
   const requestedView = linked ? params.get("view") : saved.view;
   const defaultView = state.workspace.libraries.length ? "libraries" : "projects";
   const view = ["libraries", "projects"].includes(requestedView)
@@ -913,6 +939,8 @@ async function openFile(path, { force = false, selection } = {}) {
     const { selectionStart, selectionEnd } = selection || elements.editorInput;
     state.activeFile = file;
     void updateNextChapter();
+    if (!sameFile) state.review = { path: file.path, version: null, items: [] };
+    void loadReview(file);
     state.originalContent = normalized;
     elements.editorInput.value = normalized;
     if (sameFile) {
@@ -1091,6 +1119,7 @@ function markdownToSafeHtml(markdown) {
 }
 
 function setMode(mode) {
+  if (state.readOnly) mode = "preview";
   state.mode = mode;
   if (!elements.nextChapter.hidden) {
     elements.nextChapter.href = `?${new URLSearchParams({ file: elements.nextChapter.dataset.path, mode: state.mode })}`;
@@ -1103,6 +1132,7 @@ function setMode(mode) {
   elements.previewPane.hidden = !previewing;
   if (previewing) {
     elements.previewPane.innerHTML = markdownToSafeHtml(elements.editorInput.value);
+    renderReviewMarks();
   } else {
     window.requestAnimationFrame(() => elements.editorInput.focus());
   }
@@ -1117,7 +1147,7 @@ function setMode(mode) {
 }
 
 async function saveFile() {
-  if (!state.activeFile || !state.dirty || state.saving || state.deleting) return;
+  if (state.readOnly || !state.activeFile || !state.dirty || state.saving || state.deleting) return;
   // 请求发出前就把身份和正文快照下来：保存期间作者可能换文件、也可能接着敲字，
   // 收尾只允许写回这次真正送出去的那份，绝不能落到别的文稿头上。
   const file = state.activeFile;
@@ -1162,7 +1192,7 @@ async function saveFile() {
 }
 
 async function deleteFile() {
-  if (!state.activeFile || state.saving || state.deleting) return;
+  if (state.readOnly || !state.activeFile || state.saving || state.deleting) return;
   const file = state.activeFile;
   const warning = state.dirty
     ? `《${file.name}》还有未保存修改。删除会永久移除磁盘文件并丢弃这些修改，且无法撤销。确定删除吗？`
@@ -1187,6 +1217,8 @@ async function deleteFile() {
       elements.editorWorkspace.hidden = true;
       elements.editorEmpty.hidden = false;
       document.body.classList.remove("document-open");
+      state.review = { path: null, version: null, items: [] };
+      renderReviews();
       setDirty(false);
       syncViewState();
     }
@@ -1199,6 +1231,316 @@ async function deleteFile() {
     syncActionAvailability();
   }
 }
+
+// 批注：在预览里点一段标「同意」或「要改」，存到 .story/review/，原文不动，之后由写作助手按批注修改。
+const REVIEW_VERDICT_LABELS = { agree: "同意", change: "要改" };
+const REVIEW_QUOTE_LENGTH = 120;
+let reviewComposer = null;
+const reviewAnchors = new Map();
+
+function reviewBlockText(block) {
+  const clone = block.cloneNode(true);
+  clone.querySelectorAll(".review-badges").forEach((node) => node.remove());
+  return clone.textContent.replace(/\s+/g, " ").trim();
+}
+
+function reviewQuote(block) {
+  return [...reviewBlockText(block)].slice(0, REVIEW_QUOTE_LENGTH).join("");
+}
+
+async function loadReview(file = state.activeFile) {
+  if (!file) return;
+  const sequence = ++state.reviewSequence;
+  let review;
+  try {
+    review = await requestJson(`/api/review?path=${encodeURIComponent(file.path)}`);
+  } catch (error) {
+    if (sequence !== state.reviewSequence || state.activeFile !== file) return;
+    review = { path: file.path, version: null, items: [] };
+    showToast(`批注读取失败：${error.message}`, "error");
+  }
+  if (sequence !== state.reviewSequence || state.activeFile !== file) return;
+  state.review = review;
+  renderReviews();
+}
+
+async function sendReview(method, body) {
+  const file = state.activeFile;
+  if (!file) return null;
+  try {
+    const result = await requestJson("/api/review", {
+      method,
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ path: file.path, ...body }),
+    });
+    if (state.activeFile === file) {
+      state.reviewSequence += 1;
+      state.review = result;
+      renderReviews();
+    }
+    return result;
+  } catch (error) {
+    showToast(error.message, "error");
+    if (error instanceof ApiError && error.status === 409) await loadReview(file);
+    return null;
+  }
+}
+
+function reviewItems() {
+  return Array.isArray(state.review?.items) ? state.review.items : [];
+}
+
+// 原文改过后行号会挪：先认行号上的那段，对不上再按引用的开头找最近的一段，都找不到才退回行号附近。
+function anchorReviewBlock(item, blocks, texts) {
+  const quote = String(item.quote || "").replace(/\s+/g, " ").trim();
+  const lineOf = (index) => Number(blocks[index].dataset.line);
+  const atLine = blocks.findIndex((_, index) => lineOf(index) === item.line);
+  if (quote) {
+    if (atLine >= 0 && texts[atLine].startsWith(quote)) return blocks[atLine];
+    let best = -1;
+    texts.forEach((text, index) => {
+      if (text.startsWith(quote) && (best < 0 || Math.abs(lineOf(index) - item.line) < Math.abs(lineOf(best) - item.line))) {
+        best = index;
+      }
+    });
+    if (best >= 0) return blocks[best];
+  }
+  if (atLine >= 0) return blocks[atLine];
+  let before = null;
+  blocks.forEach((block, index) => {
+    if (lineOf(index) <= item.line) before = block;
+  });
+  return before || blocks[0] || null;
+}
+
+function renderReviewMarks() {
+  reviewAnchors.clear();
+  const pane = elements.previewPane;
+  if (pane.hidden) return;
+  pane.querySelectorAll(".review-badges").forEach((node) => node.remove());
+  pane.querySelectorAll("[data-review]").forEach((node) => delete node.dataset.review);
+  const blocks = [...pane.querySelectorAll("[data-line]")];
+  const texts = blocks.map(reviewBlockText);
+  const grouped = new Map();
+  reviewItems().forEach((item) => {
+    const block = anchorReviewBlock(item, blocks, texts);
+    if (!block) return;
+    reviewAnchors.set(item.id, block);
+    if (!grouped.has(block)) grouped.set(block, []);
+    grouped.get(block).push(item);
+  });
+  grouped.forEach((items, block) => {
+    const open = items.filter((item) => item.status !== "done");
+    block.dataset.review = open.some((item) => item.verdict === "change")
+      ? "change"
+      : open.length ? "agree" : "done";
+    const badges = document.createElement("span");
+    badges.className = "review-badges";
+    items.forEach((item) => {
+      const badge = document.createElement("button");
+      badge.type = "button";
+      badge.className = "review-badge";
+      badge.dataset.id = item.id;
+      badge.dataset.verdict = item.verdict;
+      badge.dataset.status = item.status;
+      badge.textContent = item.status === "done" ? "已处理" : REVIEW_VERDICT_LABELS[item.verdict] || "批注";
+      badge.title = item.note || badge.textContent;
+      badges.append(badge);
+    });
+    if (block.tagName === "HR") block.after(badges);
+    else block.append(badges);
+  });
+}
+
+function renderReviewList() {
+  const items = reviewItems();
+  const openCount = items.filter((item) => item.status !== "done").length;
+  elements.reviewCount.textContent = String(openCount);
+  elements.reviewCount.hidden = openCount === 0;
+  elements.reviewButton.title = openCount ? `本文有 ${openCount} 条待处理批注` : "查看本文批注";
+  const rows = items.map((item) => {
+    const row = document.createElement("li");
+    row.className = "review-item";
+    row.dataset.id = item.id;
+    row.dataset.verdict = item.verdict;
+    row.dataset.status = item.status;
+    const head = document.createElement("div");
+    head.className = "review-item-head";
+    const chip = document.createElement("span");
+    chip.className = "review-chip";
+    chip.textContent = REVIEW_VERDICT_LABELS[item.verdict] || "批注";
+    const locate = document.createElement("button");
+    locate.type = "button";
+    locate.className = "review-locate";
+    locate.textContent = `第 ${item.line} 行`;
+    locate.title = "在预览里找到这一段";
+    locate.addEventListener("click", () => locateReview(item.id));
+    const status = document.createElement("span");
+    status.className = "review-status";
+    status.textContent = item.status === "done" ? "已处理" : "待处理";
+    head.append(chip, locate, status);
+    row.append(head);
+    for (const [className, text] of [
+      ["review-quote", item.quote],
+      ["review-note", item.note],
+      ["review-reply", item.reply ? `处理说明：${item.reply}` : ""],
+    ]) {
+      if (!text) continue;
+      const paragraph = document.createElement("p");
+      paragraph.className = className;
+      paragraph.textContent = text;
+      row.append(paragraph);
+    }
+    // 其他设备只能改、删自己留下的批注；电脑上的批注在这里只读。
+    if (state.readOnly && item.from !== "lan") return row;
+    const actions = document.createElement("div");
+    actions.className = "review-item-actions";
+    const toggle = document.createElement("button");
+    toggle.type = "button";
+    toggle.className = "secondary-button";
+    toggle.textContent = item.status === "done" ? "重新打开" : "标为已处理";
+    toggle.addEventListener("click", () =>
+      sendReview("PUT", {
+        id: item.id,
+        expectedVersion: state.review.version,
+        changes: { status: item.status === "done" ? "open" : "done" },
+      }),
+    );
+    const remove = document.createElement("button");
+    remove.type = "button";
+    remove.className = "secondary-button review-remove";
+    remove.textContent = "删除";
+    remove.addEventListener("click", () => {
+      if (!window.confirm("确定删除这条批注吗？")) return;
+      void sendReview("DELETE", { id: item.id, expectedVersion: state.review.version });
+    });
+    actions.append(toggle, remove);
+    row.append(actions);
+    return row;
+  });
+  elements.reviewList.replaceChildren(...rows);
+}
+
+function renderReviews() {
+  renderReviewList();
+  if (state.mode === "preview") renderReviewMarks();
+}
+
+function setReviewPanelOpen(open) {
+  elements.reviewPanel.hidden = !open;
+  elements.reviewButton.setAttribute("aria-expanded", String(open));
+}
+
+function locateReview(id) {
+  if (state.mode !== "preview") setMode("preview");
+  const block = reviewAnchors.get(id);
+  if (!block) return;
+  if (window.matchMedia("(max-width: 720px)").matches) setReviewPanelOpen(false);
+  block.scrollIntoView({ block: "center", behavior: "smooth" });
+  block.classList.add("review-flash");
+  window.setTimeout(() => block.classList.remove("review-flash"), 1600);
+}
+
+function closeReviewComposer() {
+  elements.previewPane.querySelectorAll(".review-target").forEach((node) => node.classList.remove("review-target"));
+  reviewComposer?.remove();
+}
+
+function buildReviewComposer() {
+  const composer = document.createElement("div");
+  composer.className = "review-composer";
+  composer.setAttribute("role", "group");
+  composer.setAttribute("aria-label", "批注这一段");
+  composer.innerHTML = `
+    <p class="review-composer-quote"></p>
+    <div class="review-verdicts">
+      <button type="button" data-verdict="agree" aria-pressed="false">同意</button>
+      <button type="button" data-verdict="change" aria-pressed="false">要改</button>
+    </div>
+    <label class="review-note-field">
+      <span>备注（可不填）</span>
+      <textarea rows="2" maxlength="2000" placeholder="想怎么改、为什么"></textarea>
+    </label>
+    <div class="review-composer-actions">
+      <button type="button" class="secondary-button" data-action="cancel">取消</button>
+      <button type="button" class="save-button" data-action="save" disabled>保存批注</button>
+    </div>`;
+  const save = composer.querySelector("[data-action='save']");
+  composer.querySelectorAll("[data-verdict]").forEach((button) => {
+    button.addEventListener("click", () => {
+      composer.dataset.verdict = button.dataset.verdict;
+      composer.querySelectorAll("[data-verdict]").forEach((other) => {
+        other.setAttribute("aria-pressed", String(other === button));
+      });
+      save.disabled = false;
+    });
+  });
+  composer.querySelector("[data-action='cancel']").addEventListener("click", closeReviewComposer);
+  save.addEventListener("click", async () => {
+    if (!composer.dataset.verdict) return;
+    save.disabled = true;
+    const saved = await sendReview("POST", {
+      item: {
+        line: Number(composer.dataset.line),
+        quote: composer.dataset.quote,
+        verdict: composer.dataset.verdict,
+        note: composer.querySelector("textarea").value.trim(),
+      },
+    });
+    save.disabled = false;
+    if (saved) {
+      closeReviewComposer();
+      showToast("批注已保存");
+    }
+  });
+  return composer;
+}
+
+function openReviewComposer(block) {
+  closeReviewComposer();
+  reviewComposer ||= buildReviewComposer();
+  const composer = reviewComposer;
+  const quote = reviewQuote(block);
+  composer.dataset.line = block.dataset.line;
+  composer.dataset.quote = quote;
+  delete composer.dataset.verdict;
+  composer.querySelectorAll("[data-verdict]").forEach((button) => button.setAttribute("aria-pressed", "false"));
+  composer.querySelector("[data-action='save']").disabled = true;
+  composer.querySelector("textarea").value = "";
+  composer.querySelector(".review-composer-quote").textContent = `第 ${block.dataset.line} 行：${quote || "（空白段落）"}`;
+  block.classList.add("review-target");
+  // 表格和列表里的批注框放在整块后面，不打断表格行和列表结构。
+  const host = block.closest(".preview-table") || block.closest("ul, ol") || block;
+  host.after(composer);
+  composer.querySelector("[data-verdict]").focus({ preventScroll: true });
+  composer.scrollIntoView({ block: "nearest" });
+}
+
+elements.previewPane.addEventListener("click", (event) => {
+  const target = event.target;
+  if (!(target instanceof Element) || target.closest(".review-composer")) return;
+  const badge = target.closest(".review-badge");
+  if (badge) {
+    setReviewPanelOpen(true);
+    const row = elements.reviewList.querySelector(`[data-id="${badge.dataset.id}"]`);
+    row?.scrollIntoView({ block: "nearest" });
+    row?.classList.add("review-flash");
+    window.setTimeout(() => row?.classList.remove("review-flash"), 1600);
+    return;
+  }
+  if (!window.getSelection()?.isCollapsed) return;
+  const block = target.closest("[data-line]") || target.closest("tr")?.querySelector("[data-line]");
+  if (block && elements.previewPane.contains(block)) openReviewComposer(block);
+});
+
+elements.reviewButton.addEventListener("click", () => {
+  setReviewPanelOpen(elements.reviewPanel.hidden);
+});
+elements.reviewCloseButton.addEventListener("click", () => setReviewPanelOpen(false));
+elements.logoutButton.addEventListener("click", async () => {
+  await fetch("/logout", { method: "POST" }).catch(() => {});
+  window.location.assign("/");
+});
 
 async function searchWorkspace(query, sequence) {
   state.searching = true;

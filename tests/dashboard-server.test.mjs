@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { chmod, mkdtemp, mkdir, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
+import { request as httpRequest } from "node:http";
+import { chmod, mkdtemp, mkdir, readdir, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 import { afterEach, describe, test } from "node:test";
@@ -9,6 +10,9 @@ import {
   DashboardError,
   browserLaunchCommand,
   createDashboardServer,
+  isLoopbackAddress,
+  isPrivateNetworkAddress,
+  lanUrls,
   listWorkspaceDirectory,
   parseCliArguments,
   pathsReferToSameFile,
@@ -145,8 +149,8 @@ async function createSearchBudgetWorkspace(fileCount = 5005) {
   return root;
 }
 
-async function startServer(root) {
-  const server = createDashboardServer({ root });
+async function startServer(root, options = {}) {
+  const server = createDashboardServer({ root, ...options });
   await new Promise((accept, reject) => {
     server.once("error", reject);
     server.listen(0, "127.0.0.1", accept);
@@ -901,6 +905,667 @@ describe("HTTP API", () => {
       assert.equal(symlinkFileRes.status, 403);
       assert.equal((await symlinkFileRes.json()).error.code, "directory_hidden");
     }
+  });
+});
+
+const PASSPHRASE = "test-pass-2345";
+
+function startLanServer(root, address = "192.168.1.20") {
+  return startServer(root, { lan: true, passphrase: PASSPHRASE, clientAddress: () => address });
+}
+
+function rawRequest(baseUrl, path, { method = "GET", headers = {}, body } = {}) {
+  return new Promise((accept, reject) => {
+    const request = httpRequest(new URL(path, baseUrl), { method, headers }, (response) => {
+      const chunks = [];
+      response.on("data", (chunk) => chunks.push(chunk));
+      response.on("end", () =>
+        accept({ status: response.statusCode, headers: response.headers, body: Buffer.concat(chunks).toString("utf8") }),
+      );
+    });
+    request.on("error", reject);
+    request.end(body);
+  });
+}
+
+async function lanLogin(baseUrl) {
+  const response = await fetch(`${baseUrl}/?key=${PASSPHRASE}`, { redirect: "manual" });
+  assert.equal(response.status, 200);
+  const cookie = response.headers.get("set-cookie");
+  return cookie.split(";")[0];
+}
+
+const jsonHeaders = (cookie) => ({ "Content-Type": "application/json", ...(cookie ? { Cookie: cookie } : {}) });
+
+describe("LAN access", () => {
+  test("network mode never starts without a passphrase, and --allow-network now means --lan", async () => {
+    const root = await createWorkspace();
+    for (const options of [{ allowNetwork: true }, { lan: true }, { lan: true, passphrase: "short" }, { lan: true, passphrase: "elevenchars" }]) {
+      assert.throws(
+        () => createDashboardServer({ root, ...options }),
+        (error) => error instanceof DashboardError && error.code === "passphrase_required",
+      );
+    }
+    assert.deepEqual(
+      [parseCliArguments(["--lan"]).host, parseCliArguments(["--lan"]).lan],
+      ["0.0.0.0", true],
+    );
+    assert.equal(parseCliArguments(["--allow-network"]).lan, true);
+    assert.equal(parseCliArguments(["--allow-network", "--host", "0.0.0.0"]).lan, true);
+    assert.equal(parseCliArguments(["--lan", "--host", "127.0.0.1"]).host, "127.0.0.1");
+    assert.throws(
+      () => parseCliArguments(["--host", "0.0.0.0"]),
+      (error) => error instanceof DashboardError && error.code === "network_binding_requires_opt_in",
+    );
+
+    // 旧参数下的远程请求也必须先输口令。
+    const baseUrl = await startServer(root, {
+      allowNetwork: true,
+      passphrase: PASSPHRASE,
+      clientAddress: () => "10.0.0.8",
+    });
+    assert.equal((await fetch(`${baseUrl}/api/workspace`)).status, 401);
+  });
+
+  test("classifies clients by socket address and prints one URL per external IPv4 interface", () => {
+    for (const address of ["127.0.0.1", "127.8.9.10", "::1", "::ffff:127.0.0.1"]) {
+      assert.equal(isLoopbackAddress(address), true, address);
+    }
+    for (const address of ["192.168.1.2", "::ffff:192.168.1.2", "fe80::1", "", undefined]) {
+      assert.equal(isLoopbackAddress(address), false, String(address));
+    }
+    const interfaces = {
+      lo: [{ address: "127.0.0.1", family: "IPv4", internal: true }],
+      wlan0: [
+        { address: "192.168.1.5", family: "IPv4", internal: false },
+        { address: "fe80::5", family: "IPv6", internal: false },
+      ],
+      eth0: [{ address: "10.0.0.5", family: "IPv4", internal: false }],
+    };
+    assert.deepEqual(lanUrls("0.0.0.0", 43110, "abc def", interfaces), [
+      "http://192.168.1.5:43110/?key=abc%20def",
+      "http://10.0.0.5:43110/?key=abc%20def",
+    ]);
+    assert.deepEqual(lanUrls("192.168.1.5", 1, "k", interfaces), ["http://192.168.1.5:1/?key=k"]);
+  });
+
+  test("remote clients see a passphrase page, get 401 from the API, and log in through ?key=", async () => {
+    const root = await createWorkspace();
+    const baseUrl = await startLanServer(root);
+
+    const page = await fetch(`${baseUrl}/`);
+    assert.equal(page.status, 200);
+    const html = await page.text();
+    assert.match(html, /访问口令/);
+    assert.doesNotMatch(html, /app\.js/);
+    assert.equal((await fetch(`${baseUrl}/styles.css`)).status, 200);
+    for (const path of ["/app.js", "/api/workspace", "/api/reviews", `/api/file?path=${encodeURIComponent("长篇/示例书/大纲/总纲.md")}`]) {
+      const response = await fetch(`${baseUrl}${path}`);
+      assert.equal(response.status, 401, path);
+    }
+    const unauthorized = await fetch(`${baseUrl}/api/workspace`);
+    assert.equal((await unauthorized.json()).error.code, "passphrase_required");
+    assert.equal(
+      (await fetch(`${baseUrl}/api/workspace`, { headers: { Cookie: `story_session_0=${PASSPHRASE}` } })).status,
+      401,
+    );
+
+    const login = await fetch(`${baseUrl}/?key=${PASSPHRASE}&file=${encodeURIComponent("长篇/示例书/大纲/总纲.md")}`, {
+      redirect: "manual",
+    });
+    assert.equal(login.status, 200);
+    const setCookie = login.headers.get("set-cookie");
+    assert.match(setCookie, /HttpOnly/);
+    assert.match(setCookie, /SameSite=Strict/);
+    assert.doesNotMatch(setCookie, new RegExp(PASSPHRASE));
+    const body = await login.text();
+    assert.doesNotMatch(body, new RegExp(PASSPHRASE));
+    assert.match(body, /http-equiv="refresh"/);
+    assert.match(body, /url=\/\?file=/);
+
+    const cookie = setCookie.split(";")[0];
+    const workspace = await fetch(`${baseUrl}/api/workspace`, { headers: { Cookie: cookie } });
+    assert.equal(workspace.status, 200);
+    assert.deepEqual((await workspace.json()).access, { readOnly: true, network: true });
+    const file = await fetch(
+      `${baseUrl}/api/file?path=${encodeURIComponent("长篇/示例书/大纲/总纲.md")}`,
+      { headers: { Cookie: cookie } },
+    );
+    assert.equal((await file.json()).content, "# 总纲\n");
+    assert.equal((await fetch(`${baseUrl}/app.js`, { headers: { Cookie: cookie } })).status, 200);
+  });
+
+  test("locks out repeated wrong passphrases for a while", async () => {
+    const baseUrl = await startLanServer(await createWorkspace());
+    for (let attempt = 0; attempt < 5; attempt += 1) {
+      const wrong = await fetch(`${baseUrl}/?key=wrong-guess-${attempt}`);
+      assert.equal(wrong.status, 401);
+      assert.match(await wrong.text(), /口令不对/);
+    }
+    const locked = await fetch(`${baseUrl}/?key=${PASSPHRASE}`, { redirect: "manual" });
+    assert.equal(locked.status, 429);
+    assert.equal(locked.headers.get("set-cookie"), null);
+  });
+
+  test("remote clients cannot save or delete originals, and writes need a same-origin page", async () => {
+    const root = await createWorkspace();
+    const baseUrl = await startLanServer(root);
+    const cookie = await lanLogin(baseUrl);
+    const filePath = "长篇/示例书/正文/第001章.md";
+    const loaded = await fetch(`${baseUrl}/api/file?path=${encodeURIComponent(filePath)}`, {
+      headers: { Cookie: cookie },
+    }).then((response) => response.json());
+
+    for (const method of ["PUT", "DELETE"]) {
+      const response = await fetch(`${baseUrl}/api/file`, {
+        method,
+        headers: jsonHeaders(cookie),
+        body: JSON.stringify({ path: filePath, content: "远程改写", expectedVersion: loaded.version }),
+      });
+      assert.equal(response.status, 403, method);
+      assert.equal((await response.json()).error.code, "read_only");
+    }
+    assert.equal(await readFile(resolve(root, filePath), "utf8"), "初稿");
+
+    const crossSite = await fetch(`${baseUrl}/api/review`, {
+      method: "POST",
+      headers: { ...jsonHeaders(cookie), Origin: "http://evil.example" },
+      body: JSON.stringify({ path: filePath, item: { line: 1, quote: "初稿", verdict: "change" } }),
+    });
+    assert.equal(crossSite.status, 403);
+    assert.equal((await crossSite.json()).error.code, "invalid_origin");
+
+    const added = await fetch(`${baseUrl}/api/review`, {
+      method: "POST",
+      headers: { ...jsonHeaders(cookie), Origin: baseUrl },
+      body: JSON.stringify({ path: filePath, item: { line: 1, quote: "初稿", verdict: "change", note: "开头再紧一点" } }),
+    });
+    assert.equal(added.status, 200);
+    const payload = await added.json();
+    assert.equal(payload.item.from, "lan");
+    assert.equal(payload.item.note, "开头再紧一点");
+  });
+
+  test("loopback clients keep full access in LAN mode, but a foreign Host header is treated as remote", async () => {
+    const root = await createWorkspace();
+    const baseUrl = await startServer(root, { lan: true, passphrase: PASSPHRASE });
+    const filePath = "长篇/示例书/正文/第001章.md";
+    const workspace = await fetch(`${baseUrl}/api/workspace`).then((response) => response.json());
+    assert.deepEqual(workspace.access, { readOnly: false, network: true });
+    const loaded = await fetch(`${baseUrl}/api/file?path=${encodeURIComponent(filePath)}`).then((response) =>
+      response.json(),
+    );
+    const saved = await fetch(`${baseUrl}/api/file`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json", Origin: baseUrl },
+      body: JSON.stringify({ path: filePath, content: "本机改稿", expectedVersion: loaded.version }),
+    });
+    assert.equal(saved.status, 200);
+
+    const rebinding = await rawRequest(baseUrl, "/api/workspace", { headers: { Host: "evil.example:43110" } });
+    assert.equal(rebinding.status, 401);
+  });
+
+  test("the default loopback server still rejects foreign Host headers", async () => {
+    const baseUrl = await startServer(await createWorkspace());
+    const response = await rawRequest(baseUrl, "/api/workspace", { headers: { Host: "192.168.1.5:43110" } });
+    assert.equal(response.status, 403);
+    assert.equal(JSON.parse(response.body).error.code, "invalid_host");
+    const workspace = await fetch(`${baseUrl}/api/workspace`).then((result) => result.json());
+    assert.deepEqual(workspace.access, { readOnly: false, network: false });
+  });
+});
+
+describe("Review annotations", () => {
+  const filePath = "长篇/示例书/大纲/总纲.md";
+  const review = (baseUrl, method, body) =>
+    fetch(`${baseUrl}/api/review`, { method, headers: jsonHeaders(), body: JSON.stringify(body) });
+
+  test("adds, updates, lists, and deletes items stored beside the workspace, never in the original", async () => {
+    const root = await createWorkspace();
+    const baseUrl = await startServer(root);
+
+    const empty = await fetch(`${baseUrl}/api/review?path=${encodeURIComponent(filePath)}`).then((r) => r.json());
+    assert.deepEqual(empty.items, []);
+
+    const added = await review(baseUrl, "POST", {
+      path: filePath,
+      item: { line: 1, quote: `  ${"总纲".repeat(100)}  `, verdict: "agree" },
+    }).then((r) => r.json());
+    assert.equal(added.item.status, "open");
+    assert.equal(added.item.from, "local");
+    assert.equal(added.item.quote.length, 120);
+    assert.ok(added.item.createdAt && added.item.updatedAt);
+    const second = await review(baseUrl, "POST", {
+      path: filePath,
+      item: { line: 1, quote: "总纲", verdict: "change", note: "补一条主线" },
+    }).then((r) => r.json());
+
+    const stored = JSON.parse(await readFile(resolve(root, ".story", "review", `${filePath}.json`), "utf8"));
+    assert.equal(stored.path, filePath);
+    assert.equal(stored.items.length, 2);
+    assert.equal(await readFile(resolve(root, filePath), "utf8"), "# 总纲\n");
+
+    const stale = await review(baseUrl, "PUT", {
+      path: filePath,
+      id: second.item.id,
+      expectedVersion: added.version,
+      changes: { status: "done" },
+    });
+    assert.equal(stale.status, 409);
+    assert.equal((await stale.json()).error.code, "review_changed");
+    const missingVersion = await review(baseUrl, "DELETE", { path: filePath, id: second.item.id });
+    assert.equal(missingVersion.status, 409);
+
+    const done = await review(baseUrl, "PUT", {
+      path: filePath,
+      id: second.item.id,
+      expectedVersion: second.version,
+      changes: { status: "done", reply: "已在总纲补上主线" },
+    }).then((r) => r.json());
+    const updated = done.items.find((item) => item.id === second.item.id);
+    assert.equal(updated.status, "done");
+    assert.equal(updated.reply, "已在总纲补上主线");
+    assert.equal(updated.verdict, "change");
+
+    const listing = await fetch(`${baseUrl}/api/reviews`).then((r) => r.json());
+    assert.deepEqual(listing.files, [{ path: filePath, open: 1, total: 2 }]);
+
+    let version = done.version;
+    for (const id of [added.item.id, second.item.id]) {
+      const removed = await review(baseUrl, "DELETE", { path: filePath, id, expectedVersion: version });
+      assert.equal(removed.status, 200);
+      version = (await removed.json()).version;
+    }
+    await assert.rejects(
+      readFile(resolve(root, ".story", "review", `${filePath}.json`), "utf8"),
+      (error) => error?.code === "ENOENT",
+    );
+    assert.deepEqual((await fetch(`${baseUrl}/api/reviews`).then((r) => r.json())).files, []);
+  });
+
+  test("serializes simultaneous additions without losing any", async () => {
+    const root = await createWorkspace();
+    const baseUrl = await startServer(root);
+    const responses = await Promise.all(
+      Array.from({ length: 8 }, (_, index) =>
+        review(baseUrl, "POST", { path: filePath, item: { line: 1, quote: `第${index}条`, verdict: "change" } }),
+      ),
+    );
+    assert.deepEqual(responses.map((response) => response.status), Array(8).fill(200));
+    const current = await fetch(`${baseUrl}/api/review?path=${encodeURIComponent(filePath)}`).then((r) => r.json());
+    assert.equal(current.items.length, 8);
+  });
+
+  test("rejects invalid items and unsafe or hidden paths, and keeps .story/review out of the tree", async () => {
+    const root = await createWorkspace();
+    await mkdir(resolve(root, ".claude"), { recursive: true });
+    await writeFile(resolve(root, ".claude", "settings.json"), "{}", "utf8");
+    await mkdir(resolve(root, ".story", "review"), { recursive: true });
+    await writeFile(resolve(root, ".story", "notes.md"), "作者记忆", "utf8");
+    await writeFile(resolve(root, ".story", "review", "a.md.json"), '{"items":[]}', "utf8");
+    await writeFile(resolve(root, "正文.md"), "正文", "utf8");
+    await writeFile(resolve(root, "设定.md"), "设定", "utf8");
+    const baseUrl = await startServer(root);
+
+    for (const [path, status] of [
+      ["../outside.md", 403],
+      [".claude/settings.json", 403],
+      [".story/review/a.md.json", 403],
+      ["长篇/示例书/不存在.md", 404],
+      ["长篇/示例书/封面.png", 415],
+    ]) {
+      const read = await fetch(`${baseUrl}/api/review?path=${encodeURIComponent(path)}`);
+      assert.equal(read.status, status, `GET ${path}`);
+      const write = await review(baseUrl, "POST", { path, item: { line: 1, quote: "", verdict: "agree" } });
+      assert.equal(write.status, status, `POST ${path}`);
+    }
+    for (const item of [
+      { line: 1, verdict: "maybe" },
+      { line: 0, verdict: "agree" },
+      { line: 1, verdict: "agree", note: "长".repeat(2001) },
+      { line: 1, verdict: "agree", note: 3 },
+    ]) {
+      const response = await review(baseUrl, "POST", { path: filePath, item });
+      assert.equal(response.status, 400, JSON.stringify(item).slice(0, 60));
+    }
+    const added = await review(baseUrl, "POST", { path: filePath, item: { line: 1, verdict: "agree" } }).then((r) => r.json());
+    const badStatus = await review(baseUrl, "PUT", {
+      path: filePath,
+      id: added.item.id,
+      expectedVersion: added.version,
+      changes: { status: "closed" },
+    });
+    assert.equal(badStatus.status, 400);
+    const unknown = await review(baseUrl, "PUT", {
+      path: filePath,
+      id: "missing",
+      expectedVersion: added.version,
+      changes: { status: "done" },
+    });
+    assert.equal(unknown.status, 404);
+
+    const storyTree = await fetch(`${baseUrl}/api/tree?path=.story`).then((r) => r.json());
+    assert.deepEqual(storyTree.entries.map((entry) => entry.name), ["notes.md"]);
+    assert.equal((await fetch(`${baseUrl}/api/tree?path=${encodeURIComponent(".story/review")}`)).status, 403);
+    assert.equal(
+      (await fetch(`${baseUrl}/api/file?path=${encodeURIComponent(".story/review/a.md.json")}`)).status,
+      403,
+    );
+    const search = await fetch(`${baseUrl}/api/search?q=${encodeURIComponent("a.md")}&scope=projects`).then((r) =>
+      r.json(),
+    );
+    assert.deepEqual(search.results, []);
+  });
+
+  test("refuses a review directory that escapes the workspace through a symlink", async (context) => {
+    const root = await createWorkspace();
+    const outside = await mkdtemp(resolve(tmpdir(), "oh-story-dashboard-outside-"));
+    temporaryDirectories.push(outside);
+    await mkdir(resolve(root, ".story"), { recursive: true });
+    try {
+      await symlink(outside, resolve(root, ".story", "review"), "dir");
+    } catch (error) {
+      if (error?.code === "EPERM") {
+        context.skip("当前平台不允许创建测试符号链接");
+        return;
+      }
+      throw error;
+    }
+    const baseUrl = await startServer(root);
+    const response = await review(baseUrl, "POST", { path: filePath, item: { line: 1, verdict: "agree" } });
+    assert.equal(response.status, 403);
+    assert.deepEqual(await readdir(outside), []);
+    assert.deepEqual((await fetch(`${baseUrl}/api/reviews`).then((r) => r.json())).files, []);
+  });
+});
+
+describe("LAN hardening", () => {
+  const manuscript = "长篇/示例书/大纲/总纲.md";
+  const form = (fields) => new URLSearchParams(fields).toString();
+  const formHeaders = { "Content-Type": "application/x-www-form-urlencoded" };
+
+  test("accepts only private-network peers and lists only private addresses", async () => {
+    for (const address of [
+      "10.1.2.3", "172.16.0.1", "172.31.255.255", "192.168.0.9", "169.254.1.1", "100.64.0.1",
+      "100.127.255.254", "::ffff:10.0.0.1", "fd12::1", "fc00::1", "fe80::1", "fe80::1%eth0",
+    ]) {
+      assert.equal(isPrivateNetworkAddress(address), true, address);
+    }
+    for (const address of [
+      "8.8.8.8", "172.32.0.1", "100.128.0.1", "11.0.0.1", "::ffff:8.8.8.8", "2001:db8::1", "::1", "127.0.0.1", "",
+    ]) {
+      assert.equal(isPrivateNetworkAddress(address), false, address);
+    }
+    const interfaces = {
+      eth0: [{ address: "203.0.113.7", family: "IPv4", internal: false }],
+      tailscale0: [{ address: "100.100.1.2", family: "IPv4", internal: false }],
+    };
+    assert.deepEqual(lanUrls("0.0.0.0", 1, "k", interfaces), ["http://100.100.1.2:1/?key=k"]);
+    assert.deepEqual(lanUrls("203.0.113.7", 1, "k", interfaces), []);
+
+    const root = await createWorkspace();
+    for (const address of ["8.8.8.8", "::ffff:203.0.113.7"]) {
+      const baseUrl = await startLanServer(root, address);
+      for (const path of ["/", `/?key=${PASSPHRASE}`, "/api/workspace"]) {
+        const response = await fetch(`${baseUrl}${path}`);
+        assert.equal(response.status, 403, `${address} ${path}`);
+        assert.equal((await response.json()).error.code, "network_not_allowed");
+      }
+    }
+  });
+
+  test("remote clients cannot read dotfiles or non-manuscript files, and do not see them in tree or search", async () => {
+    const root = await createWorkspace();
+    await writeFile(resolve(root, ".mcp.json"), '{"token":"secret"}', "utf8");
+    await mkdir(resolve(root, ".story"), { recursive: true });
+    await writeFile(resolve(root, ".story", "notes.md"), "作者记忆", "utf8");
+    await writeFile(resolve(root, "长篇", "示例书", ".草稿.md"), "隐藏", "utf8");
+    await writeFile(resolve(root, "长篇", "示例书", "数据.json"), "{}", "utf8");
+    const baseUrl = await startLanServer(root);
+    const cookie = await lanLogin(baseUrl);
+    const get = (path) => fetch(`${baseUrl}${path}`, { headers: { Cookie: cookie } });
+
+    for (const [path, status] of [
+      [".mcp.json", 403],
+      [".story/notes.md", 403],
+      ["长篇/示例书/.草稿.md", 403],
+      ["长篇/示例书/数据.json", 415],
+    ]) {
+      const response = await get(`/api/file?path=${encodeURIComponent(path)}`);
+      assert.equal(response.status, status, path);
+      assert.doesNotMatch(await response.text(), /secret|作者记忆|隐藏/);
+    }
+    assert.equal((await get(`/api/tree?path=.story`)).status, 403);
+    const tree = await get(`/api/tree?path=${encodeURIComponent("长篇/示例书")}`).then((r) => r.json());
+    assert.ok(!tree.entries.some((entry) => entry.name.startsWith(".")));
+    assert.equal(tree.entries.find((entry) => entry.name === "数据.json").editable, false);
+    const search = await get(`/api/search?q=${encodeURIComponent("草稿")}&scope=projects`).then((r) => r.json());
+    assert.deepEqual(search.results, []);
+
+    // 本机仍可读这些文件，行为不变。
+    const local = await startServer(root);
+    assert.equal((await fetch(`${local}/api/file?path=${encodeURIComponent(".story/notes.md")}`)).status, 200);
+  });
+
+  test("a passphrase in a third-party image request is neither checked nor counted", async () => {
+    const baseUrl = await startLanServer(await createWorkspace());
+    for (let attempt = 0; attempt < 8; attempt += 1) {
+      const response = await fetch(`${baseUrl}/?key=wrong-${attempt}`, {
+        headers: { "Sec-Fetch-Dest": "image", "Sec-Fetch-Site": "cross-site" },
+      });
+      assert.equal(response.status, 401);
+    }
+    const embedded = await fetch(`${baseUrl}/?key=${PASSPHRASE}`, {
+      headers: { "Sec-Fetch-Dest": "image", "Sec-Fetch-Site": "cross-site" },
+    });
+    assert.equal(embedded.headers.get("set-cookie"), null);
+    const opened = await fetch(`${baseUrl}/?key=${PASSPHRASE}`, {
+      headers: { "Sec-Fetch-Dest": "document", "Sec-Fetch-Site": "none" },
+    });
+    assert.equal(opened.status, 200);
+    assert.match(opened.headers.get("set-cookie"), /story_session_/);
+  });
+
+  test("caps failed attempts across all devices and only evicts expired records", async () => {
+    let time = 1_000_000;
+    const root = await createWorkspace();
+    let address = "192.168.1.1";
+    const baseUrl = await startServer(root, {
+      lan: true,
+      passphrase: PASSPHRASE,
+      clientAddress: () => address,
+      now: () => time,
+    });
+    for (let index = 0; index < 30; index += 1) {
+      address = `192.168.2.${index + 1}`;
+      assert.equal((await fetch(`${baseUrl}/?key=wrong`)).status, 401);
+    }
+    address = "192.168.3.1";
+    assert.equal((await fetch(`${baseUrl}/?key=${PASSPHRASE}`)).status, 429);
+    time += 61_000;
+    assert.equal((await fetch(`${baseUrl}/?key=${PASSPHRASE}`)).status, 200);
+
+    address = "192.168.4.4";
+    for (let attempt = 0; attempt < 5; attempt += 1) await fetch(`${baseUrl}/?key=wrong`);
+    assert.equal((await fetch(`${baseUrl}/?key=${PASSPHRASE}`)).status, 429);
+    time += 61_000;
+    assert.equal((await fetch(`${baseUrl}/?key=${PASSPHRASE}`)).status, 200);
+  });
+
+  test("the passphrase form posts to /login and redirects with 303; cross-site posts are refused", async () => {
+    const baseUrl = await startLanServer(await createWorkspace());
+    const page = await fetch(`${baseUrl}/?file=${encodeURIComponent(manuscript)}`).then((r) => r.text());
+    assert.match(page, /method="post" action="\/login"/);
+    assert.match(page, /name="next" value="\?file=/);
+
+    const wrong = await fetch(`${baseUrl}/login`, {
+      method: "POST",
+      headers: { ...formHeaders, Origin: baseUrl },
+      body: form({ key: "wrong-guess", next: "" }),
+      redirect: "manual",
+    });
+    assert.equal(wrong.status, 401);
+    assert.match(await wrong.text(), /口令不对/);
+
+    const crossSite = await fetch(`${baseUrl}/login`, {
+      method: "POST",
+      headers: { ...formHeaders, Origin: "http://evil.example" },
+      body: form({ key: PASSPHRASE }),
+      redirect: "manual",
+    });
+    assert.equal(crossSite.status, 403);
+
+    const ok = await fetch(`${baseUrl}/login`, {
+      method: "POST",
+      headers: { ...formHeaders, Origin: baseUrl },
+      body: form({ key: PASSPHRASE, next: `?file=${encodeURIComponent(manuscript)}&key=leak` }),
+      redirect: "manual",
+    });
+    assert.equal(ok.status, 303);
+    assert.equal(ok.headers.get("location"), `/?file=${encodeURIComponent(manuscript)}`);
+    const cookie = ok.headers.get("set-cookie").split(";")[0];
+    assert.equal((await fetch(`${baseUrl}/api/workspace`, { headers: { Cookie: cookie } })).status, 200);
+  });
+
+  test("sessions expire after 12 idle hours and can log out", async () => {
+    let time = 5_000_000;
+    const baseUrl = await startServer(await createWorkspace(), {
+      lan: true,
+      passphrase: PASSPHRASE,
+      clientAddress: () => "192.168.1.20",
+      now: () => time,
+    });
+    const workspace = (cookie) => fetch(`${baseUrl}/api/workspace`, { headers: { Cookie: cookie } });
+    const idle = await lanLogin(baseUrl);
+    time += 11 * 60 * 60 * 1000;
+    assert.equal((await workspace(idle)).status, 200);
+    time += 11 * 60 * 60 * 1000;
+    assert.equal((await workspace(idle)).status, 200, "使用过就重新计时");
+    time += 12 * 60 * 60 * 1000 + 1;
+    assert.equal((await workspace(idle)).status, 401);
+
+    const active = await lanLogin(baseUrl);
+    const logout = await fetch(`${baseUrl}/logout`, {
+      method: "POST",
+      headers: { Cookie: active, Origin: baseUrl },
+      redirect: "manual",
+    });
+    assert.equal(logout.status, 303);
+    assert.match(logout.headers.get("set-cookie"), /Max-Age=0/);
+    assert.equal((await workspace(active)).status, 401);
+  });
+
+  test("the default loopback server compares Origin host and port", async () => {
+    const root = await createWorkspace();
+    const baseUrl = await startServer(root);
+    const response = await fetch(`${baseUrl}/api/review`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Origin: "http://127.0.0.1:1" },
+      body: JSON.stringify({ path: manuscript, item: { line: 1, verdict: "agree" } }),
+    });
+    assert.equal(response.status, 403);
+    assert.equal((await response.json()).error.code, "invalid_origin");
+  });
+
+  test("treats Windows-style trailing dots and spaces as the same hidden directory", async () => {
+    const root = await createWorkspace();
+    await mkdir(resolve(root, "长篇", "示例书", "node_modules. "), { recursive: true });
+    await writeFile(resolve(root, "长篇", "示例书", "node_modules. ", "a.md"), "x", "utf8");
+    await assert.rejects(
+      resolveWorkspacePath(root, "长篇/示例书/node_modules. /a.md"),
+      (error) => error instanceof DashboardError && error.code === "directory_hidden",
+    );
+  });
+});
+
+describe("Review targets and ownership", () => {
+  const manuscript = "长篇/示例书/大纲/总纲.md";
+  const send = (baseUrl, method, body, cookie) =>
+    fetch(`${baseUrl}/api/review`, { method, headers: jsonHeaders(cookie), body: JSON.stringify(body) });
+
+  test("only manuscript files inside libraries or projects can be annotated", async () => {
+    const root = await createWorkspace();
+    await writeFile(resolve(root, "AGENTS.md"), "# 指令", "utf8");
+    await writeFile(resolve(root, "长篇", "示例书", "CLAUDE.md"), "# 指令", "utf8");
+    await writeFile(resolve(root, "长篇", "示例书", "Gemini.md"), "# 指令", "utf8");
+    await writeFile(resolve(root, "长篇", "示例书", "设定.json"), "{}", "utf8");
+    await mkdir(resolve(root, "杂项"), { recursive: true });
+    await writeFile(resolve(root, "杂项", "笔记.md"), "笔记", "utf8");
+    await writeFile(resolve(root, "拆文库", "盘龙", "笔记.txt"), "笔记", "utf8");
+    const baseUrl = await startServer(root);
+
+    for (const path of [
+      "AGENTS.md",
+      "长篇/示例书/CLAUDE.md",
+      "长篇/示例书/Gemini.md",
+      "长篇/示例书/设定.json",
+      "杂项/笔记.md",
+    ]) {
+      const response = await send(baseUrl, "POST", { path, item: { line: 1, verdict: "change" } });
+      assert.equal(response.status, 403, path);
+      assert.equal((await response.json()).error.code, "not_reviewable");
+    }
+    for (const path of [manuscript, "拆文库/盘龙/笔记.txt"]) {
+      assert.equal((await send(baseUrl, "POST", { path, item: { line: 1, verdict: "change" } })).status, 200, path);
+    }
+
+    // 工作区根本身是项目时，根目录的指令文件也不能被批注。
+    const projectRoot = await mkdtemp(resolve(tmpdir(), "oh-story-dashboard-root-review-"));
+    temporaryDirectories.push(projectRoot);
+    await writeFile(resolve(projectRoot, "正文.md"), "正文", "utf8");
+    await writeFile(resolve(projectRoot, "设定.md"), "设定", "utf8");
+    await writeFile(resolve(projectRoot, "claude.md"), "指令", "utf8");
+    const rootUrl = await startServer(projectRoot);
+    assert.equal((await send(rootUrl, "POST", { path: "claude.md", item: { line: 1, verdict: "change" } })).status, 403);
+    assert.equal((await send(rootUrl, "POST", { path: "正文.md", item: { line: 1, verdict: "change" } })).status, 200);
+  });
+
+  test("LAN devices can change only their own items and never write the handling reply", async () => {
+    const root = await createWorkspace();
+    const local = await startServer(root);
+    const lan = await startLanServer(root);
+    const cookie = await lanLogin(lan);
+
+    const authored = await send(local, "POST", { path: manuscript, item: { line: 1, verdict: "change", note: "作者的" } }).then((r) => r.json());
+    const mine = await send(lan, "POST", { path: manuscript, item: { line: 1, verdict: "agree" } }, cookie).then((r) => r.json());
+    let version = mine.version;
+
+    for (const [method, body] of [
+      ["PUT", { id: authored.item.id, changes: { status: "done" } }],
+      ["DELETE", { id: authored.item.id }],
+      ["PUT", { id: mine.item.id, changes: { reply: "假装处理过了" } }],
+    ]) {
+      const response = await send(lan, method, { path: manuscript, expectedVersion: version, ...body }, cookie);
+      assert.equal(response.status, 403, `${method} ${JSON.stringify(body)}`);
+      assert.equal((await response.json()).error.code, "review_not_yours");
+    }
+
+    const done = await send(lan, "PUT", { path: manuscript, expectedVersion: version, id: mine.item.id, changes: { status: "done", note: "改成已读" } }, cookie);
+    assert.equal(done.status, 200);
+    version = (await done.json()).version;
+    const removed = await send(lan, "DELETE", { path: manuscript, expectedVersion: version, id: mine.item.id }, cookie);
+    assert.equal(removed.status, 200);
+    const remaining = (await removed.json()).items;
+    assert.deepEqual(remaining.map((item) => [item.id, item.status]), [[authored.item.id, "open"]]);
+  });
+
+  test("refuses review writes when .story or .story/review is a symlink, even inside the workspace", async (context) => {
+    const root = await createWorkspace();
+    await mkdir(resolve(root, "别处"), { recursive: true });
+    try {
+      await symlink(resolve(root, "别处"), resolve(root, ".story"), "dir");
+    } catch (error) {
+      if (error?.code === "EPERM") {
+        context.skip("当前平台不允许创建测试符号链接");
+        return;
+      }
+      throw error;
+    }
+    const baseUrl = await startServer(root);
+    const response = await send(baseUrl, "POST", { path: manuscript, item: { line: 1, verdict: "agree" } });
+    assert.equal(response.status, 403);
+    assert.deepEqual(await readdir(resolve(root, "别处")), []);
   });
 });
 
