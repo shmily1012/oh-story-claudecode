@@ -21,6 +21,11 @@ import {
   scanWorkspace,
   searchWorkspace,
 } from "../skills/story/scripts/dashboard-server.mjs";
+import {
+  parseNumber,
+  resolutionChapter,
+  threadCategory,
+} from "../skills/story/scripts/dashboard-overview.mjs";
 
 const temporaryDirectories = [];
 const runningServers = [];
@@ -463,12 +468,13 @@ describe("HTTP API", () => {
     assert.match(page.headers.get("content-type"), /^text\/html/);
     const html = await page.text();
     const assetPaths = [...html.matchAll(/(?:href|src)="(\/[^"]+)"/g)].map((match) => match[1]);
-    assert.deepEqual(assetPaths.sort(), ["/app.js", "/styles.css", "/tokens.css"]);
+    assert.deepEqual(assetPaths.sort(), ["/app.js", "/overview.js", "/styles.css", "/tokens.css"]);
 
     for (const [assetPath, contentType] of [
       ["/tokens.css", /^text\/css/],
       ["/styles.css", /^text\/css/],
       ["/app.js", /javascript/],
+      ["/overview.js", /javascript/],
     ]) {
       const asset = await fetch(`${baseUrl}${assetPath}`);
       assert.equal(asset.status, 200, `${assetPath} must be served from the story skill bundle`);
@@ -1774,5 +1780,354 @@ describe("Frontend app.js helpers", () => {
     assert.equal(state.activeFile, fileB);
     assert.equal(elements.editorInput.value, "B");
     assert.equal(elements.editorWorkspace.hidden, false);
+  });
+});
+
+describe("Story overview", () => {
+  const book = "长篇/雾港来信";
+  const overviewUrl = (baseUrl, project = book) => `${baseUrl}/api/overview?project=${encodeURIComponent(project)}`;
+
+  async function writeText(root, path, content) {
+    await mkdir(resolve(root, path, ".."), { recursive: true });
+    await writeFile(resolve(root, path), content, "utf8");
+  }
+
+  async function createOverviewWorkspace() {
+    const root = await mkdtemp(resolve(tmpdir(), "oh-story-dashboard-overview-"));
+    temporaryDirectories.push(root);
+    const at = (path) => `${book}/${path}`;
+    await writeText(root, at("设定/角色/林舟.md"), [
+      "姓名：林舟（暂定）",
+      "性别：男",
+      "角色定位：主角。港口夜班巡查员",
+      "身份标签：替人背锅的老实人",
+      "说话风格（作者已定）：客气，话少",
+      "",
+      "## 来历",
+      "- 第一份力量：落水后醒来能听见旧物说话",
+    ].join("\n"));
+    await writeText(root, at("设定/角色/沈月·白.md"), [
+      "---",
+      "name: 沈月·白",
+      "---",
+      "",
+      "# 沈月·白",
+      "",
+      "## 基本信息",
+      "- **身份**：报馆记者",
+      "- 角色功能：盟友，主角的「眼睛」",
+      "",
+      "## 后续",
+      "- 退场：未定",
+    ].join("\n"));
+    await writeText(root, at("设定/角色/_旧稿/赵三.md"), "姓名：赵三\n角色定位：主角\n");
+    await writeText(root, at("设定/角色/_草稿.md"), "姓名：草稿人\n");
+    await writeText(root, at("设定/角色/.藏起来.md"), "姓名：藏起来的人\n");
+    await writeText(root, at("设定/关系.md"), [
+      "# 角色关系图",
+      "",
+      "## 关系总览",
+      "| 角色 A | 角色 B | 关系类型 | 当前状态 | 变化节点 |",
+      "|---|---|---|---|---|",
+      "| 林舟 | 沈月 | 盟友 | 互相试探 | 第3章：交换线索 |",
+      "| 林舟 | 老周 | 师徒 | 老周失踪 | 第1章 |",
+      "| {名} | {名} | {关系} | {现状} | 第{N}章 |",
+      "",
+      "## 核心冲突关系",
+      "- **林舟 ↔ 沈月**：一个要真相，一个要独家，顺带牵出老周。",
+    ].join("\n"));
+    await writeText(root, at("大纲/大纲.md"), [
+      "# 大纲",
+      "## 分卷表",
+      "| 卷 | 卷名 | 字数区间 | 核心事件与兑现 | 起始状态 → 结束状态 |",
+      "|---|---|---|---|---|",
+      "| 1 | 雾港 | 20-25万字 | 第 1-30 章。查清落水案 | 巡查员 → 探长 |",
+      "| 2 | （暂定，未起名） | 30万字 | 第 31-60 章前后（暂定） | 未定 |",
+    ].join("\n"));
+    await writeText(root, at("大纲/卷纲_第1卷.md"), [
+      "# 雾港 卷纲",
+      "",
+      "## 核心信息",
+      "- 章节范围：第1-30章 ｜ 字数目标：22万字",
+      "",
+      "## 本卷剧情",
+      "",
+      "### 第一段剧情：落水 <!-- L1-01 -->",
+      "- 章节范围：第1-5章",
+      "",
+      "### 第二段剧情：旧物开口 <!-- L1-02 -->",
+      "- 章节范围：第6-12章",
+      "",
+      "### 第三段剧情：报馆的火 <!-- L1-03 -->",
+      "- 章节范围：第13-30章",
+      "",
+      "## 情绪弧线",
+      "| 章节 | 情绪 | 触发事件 |",
+      "|---|---|---|",
+      "| 第5章 | 爽 | 当众翻案 |",
+      "| 第20章 | 虐 | 报馆起火 |",
+      "",
+      "## 本卷伏笔",
+      "| 编号 | 伏笔 | 埋在第几章 | 预计第几章收 |",
+      "|---|---|---|---|",
+      "| F001 | 老周留下的怀表 | 第2章 | 第5章（当众翻案时用上） |",
+      "| F002 | 报馆的匿名来信 | 第3章 | 后续卷待定 |",
+      "| F003 | 港务局的旧账 | 第20章 | 第28章 |",
+      "| F004 | 沈月的真名 | 第1章 | 第2卷起（暂定） |",
+    ].join("\n"));
+    for (let chapter = 1; chapter <= 8; chapter += 1) {
+      await writeText(root, at(`正文/第${String(chapter).padStart(3, "0")}章_标题.md`), "正文");
+    }
+    await writeText(root, "短篇/一封信/正文.md", "正文");
+    await writeText(root, "短篇/一封信/设定.md", "设定");
+    return root;
+  }
+
+  test("builds characters, relations, progress and threads from the outline files", async () => {
+    const root = await createOverviewWorkspace();
+    const baseUrl = await startServer(root);
+    const response = await fetch(overviewUrl(baseUrl));
+    assert.equal(response.status, 200);
+    const overview = await response.json();
+    assert.equal(overview.project, book);
+    assert.equal(overview.title, "雾港来信");
+    assert.equal(overview.truncated, false);
+
+    const names = overview.characters.map((character) => character.name);
+    assert.deepEqual(names.sort(), ["林舟", "沈月·白", "老周"].sort());
+    const lead = overview.characters.find((character) => character.lead);
+    assert.equal(lead.name, "林舟");
+    assert.equal(lead.path, `${book}/设定/角色/林舟.md`);
+    assert.equal(lead.identity, "替人背锅的老实人");
+    assert.ok(lead.fields.some((field) => field.label === "说话风格" && field.note === "作者已定"));
+    assert.ok(!lead.fields.some((field) => field.label === "第一份力量"), "free sections are not card fields");
+    const ally = overview.characters.find((character) => character.name === "沈月·白");
+    assert.equal(ally.identity, "报馆记者");
+    assert.equal(ally.role, "盟友，主角的「眼睛」");
+    assert.equal(ally.lead, false);
+    const mentor = overview.characters.find((character) => character.name === "老周");
+    assert.equal(mentor.hasCard, false);
+    assert.equal(mentor.path, null);
+
+    assert.equal(overview.relations.length, 2);
+    const allyRelation = overview.relations.find((relation) => [relation.from, relation.to].includes(ally.id));
+    assert.equal(allyRelation.type, "盟友");
+    assert.equal(allyRelation.core, true);
+    assert.deepEqual(allyRelation.rows[0], {
+      type: "盟友", state: "互相试探", change: "第3章：交换线索", path: `${book}/设定/关系.md`, line: 6,
+    });
+    assert.equal(overview.relations.find((relation) => relation !== allyRelation).core, false);
+    assert.deepEqual(overview.conflicts[0].characters.sort(), [lead.id, ally.id].sort());
+
+    const { progress } = overview;
+    assert.equal(progress.currentChapter, 8);
+    assert.equal(progress.chapterSource, "chapters");
+    assert.equal(progress.currentVolume, 1);
+    assert.deepEqual(progress.volumes.map((volume) => [volume.number, volume.name, volume.range, volume.stage]), [
+      [1, "雾港", { start: 1, end: 30 }, "current"],
+      [2, "（暂定，未起名）", { start: 31, end: 60 }, "upcoming"],
+    ]);
+    assert.equal(progress.volumes[0].file, `${book}/大纲/卷纲_第1卷.md`);
+    assert.deepEqual(progress.segments.map((segment) => [segment.name, segment.code, segment.stage, segment.line]), [
+      ["落水", "L1-01", "done", 8],
+      ["旧物开口", "L1-02", "current", 11],
+      ["报馆的火", "L1-03", "upcoming", 14],
+    ]);
+    assert.deepEqual(progress.segments[0].beats.map((beat) => [beat.chapter, beat.mood]), [[5, "爽"]]);
+
+    const threads = Object.fromEntries(overview.threads.map((thread) => [thread.id, thread]));
+    assert.equal(threads.F001.category, "overdue");
+    assert.equal(threads.F001.plannedChapter, 5);
+    assert.equal(threads.F001.plannedText, "第5章（当众翻案时用上）");
+    assert.equal(threads.F002.category, "unscheduled");
+    assert.equal(threads.F003.category, "unplanted");
+    assert.equal(threads.F004.category, "unscheduled");
+    assert.equal(threads.F004.plannedText, "第2卷起（暂定）");
+    assert.equal(overview.threads[0].id, "F001", "overdue threads come first");
+    assert.deepEqual([threads.F001.path, threads.F001.line], [`${book}/大纲/卷纲_第1卷.md`, 26]);
+  });
+
+  test("prefers the writing record for the current chapter, thread status and character state", async () => {
+    const root = await createOverviewWorkspace();
+    await writeText(root, `${book}/追踪/_tracking-state.json`, JSON.stringify({
+      schema_version: 1,
+      book_title: "雾港来信（正式名）",
+      last_committed_chapter: 6,
+      characters: { 林舟: { identity: "巡查员", location: "报馆后巷", goal: "找到老周", state: "受了轻伤" } },
+      foreshadow: {
+        F001: { id: "F001", summary: "怀表", planted_chapter: 2, planned_resolution_chapter: 5, status: "已回收", importance: "高", updated_chapter: 5 },
+        F005: { id: "F005", summary: "码头的哨声", planted_chapter: 4, planned_resolution_chapter: 7, status: "已埋", importance: "中", updated_chapter: 4 },
+        F006: { id: "F006", summary: "被放弃的支线", planted_chapter: 1, planned_resolution_chapter: null, status: "放弃", importance: "低", updated_chapter: 3 },
+        F007: { id: "F007", summary: "本该在第6章收的灯塔", planted_chapter: 2, planned_resolution_chapter: 6, status: "已埋", updated_chapter: 5 },
+        F008: { summary: "记录里漏写编号的一条", planted_chapter: 3, planned_resolution_chapter: 9, status: "已埋", updated_chapter: 3 },
+      },
+    }));
+    const baseUrl = await startServer(root);
+    const overview = await (await fetch(overviewUrl(baseUrl))).json();
+    assert.equal(overview.title, "雾港来信（正式名）");
+    assert.equal(overview.progress.currentChapter, 6);
+    assert.equal(overview.progress.chapterSource, "tracking");
+    const threads = Object.fromEntries(overview.threads.map((thread) => [thread.id, thread]));
+    assert.equal(threads.F001.category, "closed");
+    assert.equal(threads.F001.importance, "高");
+    // 写作记录里也有的伏笔，跳转仍指向卷纲里的那一行，其他设备也能打开。
+    assert.deepEqual([threads.F001.path, threads.F001.line], [`${book}/大纲/卷纲_第1卷.md`, 26]);
+    assert.equal(threads.F001.plannedText, "第5章");
+    assert.equal(threads.F001.plannedNote, "第5章（当众翻案时用上）");
+    assert.equal(threads.F005.category, "open");
+    assert.equal(threads.F005.path, `${book}/追踪/_tracking-state.json`);
+    assert.equal(threads.F006.category, "closed");
+    assert.equal(threads.F003.category, "unplanted");
+    // 写作记录说第6章已经写完，预计第6章收而没收就是该收没收。
+    assert.equal(threads.F007.category, "overdue");
+    assert.equal(threads.F008.summary, "记录里漏写编号的一条", "a tracking row without id falls back to its key");
+    assert.equal(threads.F008.category, "open");
+    const lead = overview.characters.find((character) => character.lead);
+    assert.deepEqual(lead.snapshot, { identity: "巡查员", location: "报馆后巷", goal: "找到老周", state: "受了轻伤" });
+  });
+
+  test("tolerates missing and malformed files with a partial, empty result", async () => {
+    const root = await mkdtemp(resolve(tmpdir(), "oh-story-dashboard-overview-empty-"));
+    temporaryDirectories.push(root);
+    await writeText(root, "新书/大纲/大纲.md", "# 大纲\n\n| 卷 | 卷名 |\n|---|\n| 乱写 |\n");
+    await writeText(root, "新书/追踪/_tracking-state.json", "{ 不是 JSON");
+    await writeText(root, "新书/设定/关系.md", "| 角色 A | 角色 B |\n|---|---|\n| 只有一列 |\n");
+    const baseUrl = await startServer(root);
+    const response = await fetch(overviewUrl(baseUrl, "新书"));
+    assert.equal(response.status, 200);
+    const overview = await response.json();
+    assert.deepEqual(
+      [overview.characters, overview.relations, overview.threads, overview.progress.volumes, overview.progress.segments],
+      [[], [], [], [], []],
+    );
+    assert.equal(overview.progress.currentChapter, 0);
+    assert.equal(overview.progress.chapterSource, "none");
+    assert.equal(overview.sources.tracking, undefined);
+  });
+
+  test("refuses non-projects, short projects, escapes and symlinked cards", async () => {
+    const root = await createOverviewWorkspace();
+    if (process.platform !== "win32") {
+      const outside = await mkdtemp(resolve(tmpdir(), "oh-story-dashboard-overview-outside-"));
+      temporaryDirectories.push(outside);
+      await writeFile(resolve(outside, "外人.md"), "姓名：外人\n角色定位：主角\n", "utf8");
+      await symlink(resolve(outside, "外人.md"), resolve(root, book, "设定", "角色", "外链.md"));
+    }
+    const baseUrl = await startServer(root);
+    const cases = [
+      ["长篇", 404, "project_not_found"],
+      ["短篇/一封信", 400, "not_long_project"],
+      ["../", 403, "path_outside_workspace"],
+      ["", 400, "invalid_path"],
+      [`${book}/.story`, 404, "directory_not_found"],
+    ];
+    for (const [project, status, code] of cases) {
+      const response = await fetch(overviewUrl(baseUrl, project));
+      assert.equal(response.status, status, project);
+      assert.equal((await response.json()).error.code, code, project);
+    }
+    const overview = await (await fetch(overviewUrl(baseUrl))).json();
+    assert.ok(!overview.characters.some((character) => character.name === "外人"));
+    assert.equal(overview.characters.find((character) => character.lead).name, "林舟");
+  });
+
+  test("LAN devices can read the overview but not hidden projects", async () => {
+    const root = await createOverviewWorkspace();
+    await writeText(root, ".私密/暗稿/正文/第001章.md", "正文");
+    await writeText(root, `${book}/追踪/_tracking-state.json`, JSON.stringify({ last_committed_chapter: 3, foreshadow: {} }));
+    const baseUrl = await startLanServer(root);
+    assert.equal((await fetch(overviewUrl(baseUrl))).status, 401);
+    const cookie = await lanLogin(baseUrl);
+    const response = await fetch(overviewUrl(baseUrl), { headers: { Cookie: cookie } });
+    assert.equal(response.status, 200);
+    const overview = await response.json();
+    assert.equal(overview.progress.currentChapter, 3);
+    assert.equal(overview.characters.length, 3);
+    const hidden = await fetch(overviewUrl(baseUrl, ".私密/暗稿"), { headers: { Cookie: cookie } });
+    assert.equal(hidden.status, 403);
+    // 总览只给整理结果；写作记录 JSON 原文仍然不对其他设备开放。
+    const raw = await fetch(`${baseUrl}/api/file?path=${encodeURIComponent(`${book}/追踪/_tracking-state.json`)}`, {
+      headers: { Cookie: cookie },
+    });
+    assert.equal(raw.status, 415);
+  });
+});
+
+describe("Story overview parsing rules", () => {
+  test("Chinese numerals must be well-formed", () => {
+    for (const [text, value] of [
+      ["12", 12], ["十", 10], ["十二", 12], ["二十", 20], ["一百零五", 105], ["两千", 2000], ["零", 0],
+      ["九九", null], ["百百", null], ["十十", null], ["二二十", null], ["abc", null], ["", null],
+    ]) {
+      assert.equal(parseNumber(text), value, text);
+    }
+  });
+
+  test("resolution text ignores planting marks and chapter numbers inside a volume", () => {
+    assert.equal(resolutionChapter("第72章（举报人问的是那一管）"), 72);
+    assert.equal(resolutionChapter("第23章埋，第26章以长文认错回收"), 26);
+    assert.equal(resolutionChapter("第三卷第10章"), null);
+    assert.equal(resolutionChapter("第 2 卷 第10章收"), null);
+    assert.equal(resolutionChapter("第2卷起（暂定）"), null);
+    assert.equal(resolutionChapter("第十二章"), 12);
+  });
+
+  test("status words are matched by pattern, and the committed chapter itself counts as overdue", () => {
+    const base = { planted: 1, plannedChapter: 5, tracked: true, notPlanted: false };
+    for (const status of ["已回收", "回收", "已收", "已兑现", "已回收（第5章）", "放弃", "已放弃", "已过期", "过期作废"]) {
+      assert.equal(threadCategory({ ...base, status }, 8), "closed", status);
+    }
+    for (const status of ["已埋", "未回收", "待回收", "没回收", ""]) {
+      assert.equal(threadCategory({ ...base, status }, 8), "overdue", status);
+    }
+    assert.equal(threadCategory({ ...base, status: "已埋" }, 5), "open");
+    assert.equal(threadCategory({ ...base, status: "已埋" }, 5, { committed: true }), "overdue");
+  });
+
+  test("per-volume thread numbers that restart at F001 stay separate", async () => {
+    const root = await mkdtemp(resolve(tmpdir(), "oh-story-dashboard-overview-volumes-"));
+    temporaryDirectories.push(root);
+    const table = (rows) => ["## 本卷伏笔", "| 编号 | 伏笔 | 埋在第几章 | 预计第几章收 |", "|---|---|---|---|", ...rows].join("\n");
+    await mkdir(resolve(root, "书", "大纲"), { recursive: true });
+    await writeFile(resolve(root, "书", "大纲", "卷纲_第1卷.md"), `# 一卷\n\n${table(["| F001 | 第一卷的钥匙 | 第1章 | 第5章 |"])}\n`, "utf8");
+    await writeFile(resolve(root, "书", "大纲", "卷纲_第2卷.md"), `# 二卷\n\n${table(["| F001 | 第二卷的信 | 第40章 | 第50章 |"])}\n`, "utf8");
+    const baseUrl = await startServer(root);
+    const overview = await (await fetch(`${baseUrl}/api/overview?project=${encodeURIComponent("书")}`)).json();
+    assert.deepEqual(overview.threads.map((thread) => thread.summary).sort(), ["第一卷的钥匙", "第二卷的信"]);
+    assert.deepEqual(overview.threads.map((thread) => thread.path).sort(), ["书/大纲/卷纲_第1卷.md", "书/大纲/卷纲_第2卷.md"]);
+  });
+
+  test("oversized relation and thread tables are capped and flagged as truncated", async () => {
+    const root = await mkdtemp(resolve(tmpdir(), "oh-story-dashboard-overview-huge-"));
+    temporaryDirectories.push(root);
+    await mkdir(resolve(root, "书", "设定"), { recursive: true });
+    await mkdir(resolve(root, "书", "大纲"), { recursive: true });
+    const relationTable = (start) => [
+      "| 角色 A | 角色 B | 关系类型 | 当前状态 | 变化节点 |",
+      "|---|---|---|---|---|",
+      ...Array.from({ length: 300 }, (_, index) => `| 人物${start + index} | 人物${start + index + 1000} | 同乡 | 认识 | 第1章 |`),
+    ].join("\n");
+    const conflicts = Array.from({ length: 150 }, (_, index) => `- 人物${index} ↔ 人物${index + 1000}：冲突${index}`).join("\n");
+    await writeFile(
+      resolve(root, "书", "设定", "关系.md"),
+      `# 关系\n\n${relationTable(0)}\n\n${relationTable(300)}\n\n## 核心冲突关系\n${conflicts}\n`,
+      "utf8",
+    );
+    const threadTable = (start) => [
+      "## 本卷伏笔",
+      "| 编号 | 伏笔 | 埋在第几章 | 预计第几章收 |",
+      "|---|---|---|---|",
+      ...Array.from({ length: 350 }, (_, index) => `| F${start + index} | 伏笔${start + index} | 第1章 | 第9章 |`),
+    ].join("\n");
+    await writeFile(resolve(root, "书", "大纲", "卷纲_第1卷.md"), `# 一卷\n\n${threadTable(1)}\n\n${threadTable(351)}\n`, "utf8");
+    const baseUrl = await startServer(root);
+    const started = Date.now();
+    const overview = await (await fetch(`${baseUrl}/api/overview?project=${encodeURIComponent("书")}`)).json();
+    assert.ok(Date.now() - started < 5000, "a capped overview stays fast");
+    assert.equal(overview.truncated, true);
+    assert.ok(overview.relations.length <= 400, `relations ${overview.relations.length}`);
+    assert.ok(overview.characters.length <= 300, `characters ${overview.characters.length}`);
+    assert.ok(overview.conflicts.length <= 100, `conflicts ${overview.conflicts.length}`);
+    assert.equal(overview.threads.length, 500);
   });
 });

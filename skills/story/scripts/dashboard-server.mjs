@@ -20,6 +20,7 @@ import { extname, basename, dirname, isAbsolute, relative, resolve, sep } from "
 import { networkInterfaces } from "node:os";
 import { fileURLToPath } from "node:url";
 import { createHash, randomBytes, randomInt, randomUUID, timingSafeEqual } from "node:crypto";
+import { buildStoryOverview } from "./dashboard-overview.mjs";
 
 const MODULE_PATH = fileURLToPath(import.meta.url);
 const ASSET_DIR = fileURLToPath(new URL("../assets/", import.meta.url));
@@ -434,6 +435,7 @@ async function findProjectRoots(
     projects.push({
       absolutePath: currentPath,
       relativePath: relative(root, currentPath),
+      kind: isLongProject ? "long" : "short",
     });
     return projects;
   }
@@ -468,9 +470,10 @@ export async function scanWorkspace(root) {
   const libraries = libraryRoots.map((entry) =>
     directoryNode(entry.absolutePath, entry.relativePath),
   );
-  const projects = projectRoots.map((entry) =>
-    directoryNode(entry.absolutePath, entry.relativePath),
-  );
+  const projects = projectRoots.map((entry) => ({
+    ...directoryNode(entry.absolutePath, entry.relativePath),
+    kind: entry.kind,
+  }));
   libraries.sort(compareTreeEntries);
   projects.sort(compareTreeEntries);
 
@@ -797,6 +800,7 @@ async function deleteWorkspaceFile(root, payload) {
 }
 
 const REVIEWABLE_EXTENSIONS = new Set([".md", ".txt"]);
+const OVERVIEW_EXTENSIONS = new Set([".md", ".txt", ".json"]);
 const AGENT_INSTRUCTION_FILES = new Set(["agents.md", "claude.md", "gemini.md"]);
 
 function hasDotSegment(relation) {
@@ -1041,9 +1045,77 @@ export async function listReviews(root) {
   return { files };
 }
 
+// 故事总览只读项目里固定位置的 Markdown/TXT 和写作记录 JSON：不跟符号链接、不进隐藏目录和点号开头的文件，
+// 读不到就当没有。其他设备同样只拿到整理后的结果，拿不到 JSON 原文。
+export async function readStoryOverview(root, requestedPath, { remote = false } = {}) {
+  const { absolutePath, realRoot } = await resolveWorkspaceDirectory(root, requestedPath);
+  const projectRelation = relative(realRoot, absolutePath);
+  if (remote && hasDotSegment(projectRelation)) {
+    throw new DashboardError(403, "directory_hidden", "该目录不会显示在 Dashboard 中");
+  }
+  const { projectRoots } = await discoverWorkspaceRoots(realRoot);
+  const project = projectRoots.find((entry) => entry.absolutePath === absolutePath);
+  if (!project) {
+    throw new DashboardError(404, "project_not_found", "这里不是写作项目");
+  }
+  if (project.kind !== "long") {
+    throw new DashboardError(400, "not_long_project", "故事总览只支持长篇项目");
+  }
+  const inside = (relativePath) => {
+    const target = resolve(absolutePath, relativePath);
+    if (!isPathInside(target, absolutePath) || hasIgnoredDirectorySegment(realRoot, target)) return null;
+    if (relative(absolutePath, target).split(sep).some((segment) => segment.startsWith("."))) return null;
+    return target;
+  };
+  // 解析后的真实路径也必须留在这个项目里，且不经过点号开头的目录（比如被换成指向 .story 的上级目录）。
+  const realProject = await realpath(absolutePath);
+  const resolvedInside = async (target) => {
+    const resolved = await realpath(target);
+    return (
+      isPathInside(resolved, realProject) &&
+      !hasIgnoredDirectorySegment(realRoot, resolved) &&
+      !hasDotSegment(relative(realProject, resolved))
+    );
+  };
+  const io = {
+    async readText(relativePath) {
+      const target = inside(relativePath);
+      if (!target || !OVERVIEW_EXTENSIONS.has(extname(target).toLowerCase())) return null;
+      try {
+        const info = await lstat(target);
+        if (!info.isFile() || info.isSymbolicLink() || info.size > MAX_FILE_BYTES) return null;
+        if (!(await resolvedInside(target))) return null;
+        return await readFile(target, "utf8");
+      } catch {
+        return null;
+      }
+    },
+    async listDirectory(relativePath) {
+      const target = inside(relativePath);
+      if (!target) return null;
+      try {
+        const info = await lstat(target);
+        if (!info.isDirectory() || info.isSymbolicLink() || !(await resolvedInside(target))) return null;
+        const entries = await readdir(target, { withFileTypes: true });
+        return entries
+          .filter((entry) => !entry.isSymbolicLink() && (entry.isFile() || entry.isDirectory()))
+          .filter((entry) => !entry.isDirectory() || !shouldIgnoreDirectory(entry.name))
+          .map((entry) => ({ name: entry.name, type: entry.isDirectory() ? "directory" : "file" }));
+      } catch {
+        return null;
+      }
+    },
+  };
+  return buildStoryOverview({
+    project: toPosixPath(projectRelation) || ".",
+    name: basename(absolutePath),
+    io,
+  });
+}
+
 async function serveStaticFile(requestPath, response) {
   const assetName = requestPath === "/" ? "index.html" : requestPath.slice(1);
-  if (!["index.html", "tokens.css", "styles.css", "app.js"].includes(assetName)) {
+  if (!["index.html", "tokens.css", "styles.css", "app.js", "overview.js"].includes(assetName)) {
     sendJson(response, 404, { error: { code: "not_found", message: "页面不存在" } });
     return;
   }
@@ -1416,6 +1488,10 @@ export function createDashboardServer({
       }
       if (request.method === "DELETE" && url.pathname === "/api/file") {
         sendJson(response, 200, await deleteWorkspaceFile(workspaceRoot, await readJsonBody(request)));
+        return;
+      }
+      if (request.method === "GET" && url.pathname === "/api/overview") {
+        sendJson(response, 200, await readStoryOverview(workspaceRoot, url.searchParams.get("project") || "", remote));
         return;
       }
       if (request.method === "GET" && url.pathname === "/api/reviews") {

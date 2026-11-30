@@ -50,6 +50,9 @@ const state = {
   network: false,
   review: { path: null, version: null, items: [] },
   reviewSequence: 0,
+  // 故事总览：{ project, tab, data }；打开时盖在文稿台上，地址栏带 ?overview= 以便刷新和后退。
+  overview: null,
+  overviewSequence: 0,
 };
 
 const elements = {
@@ -96,6 +99,7 @@ const elements = {
   reviewList: document.querySelector("#reviewList"),
   reviewCloseButton: document.querySelector("#reviewCloseButton"),
   logoutButton: document.querySelector("#logoutButton"),
+  overviewPanel: document.querySelector("#overviewPanel"),
   truncationNotice: null,
 };
 
@@ -261,6 +265,24 @@ function createTreeEntry(node, depth = 0) {
     details.append(summary);
 
     const list = document.createElement("ul");
+    if (depth === 0 && node.kind === "long") {
+      const overviewItem = document.createElement("li");
+      const overviewButton = document.createElement("button");
+      overviewButton.type = "button";
+      overviewButton.className = "file-row overview-row";
+      overviewButton.dataset.project = node.path;
+      overviewButton.dataset.active = String(state.overview?.project === node.path);
+      if (state.overview?.project === node.path) overviewButton.setAttribute("aria-current", "page");
+      overviewButton.title = "看人物关系、写到哪了和埋下的伏笔";
+      overviewButton.innerHTML = `<svg class="tree-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="7" r="2.5"></circle><circle cx="6" cy="17" r="2.5"></circle><circle cx="18" cy="17" r="2.5"></circle><path d="M10.8 9.2 7.2 14.8M13.2 9.2l3.6 5.6M8.5 17h7"></path></svg>`;
+      const overviewLabel = document.createElement("span");
+      overviewLabel.className = "tree-label";
+      overviewLabel.textContent = "故事总览";
+      overviewButton.append(overviewLabel);
+      overviewButton.addEventListener("click", () => openOverview(node.path));
+      overviewItem.append(overviewButton);
+      list.append(overviewItem);
+    }
     node.children.forEach((child) => {
       const childItem = createTreeEntry(child, depth + 1);
       if (childItem) list.append(childItem);
@@ -568,8 +590,11 @@ async function loadWorkspace({ announce = false } = {}) {
       state.revealTreePath = state.activeFile.path;
     }
     renderWorkspace();
+    // 首次加载时总览由 restoreViewState 按地址栏打开；只有之后点「刷新」才重新取一次。
+    const refreshing = state.restored;
     if (!state.restored) await restoreViewState();
     if (state.filter.trim()) scheduleSearch();
+    if (refreshing && state.overview) void openOverview(state.overview.project, { push: false });
     if (announce) showToast("工作区目录已刷新");
   } catch (error) {
     elements.treeLoading.hidden = true;
@@ -747,7 +772,7 @@ function viewStateKey() {
   return `story_dashboard_view:${state.workspace.workspace.path}`;
 }
 
-function syncViewState() {
+function syncViewState({ push = false } = {}) {
   if (!state.restored) return;
   const saved = {
     view: state.activeView,
@@ -767,7 +792,16 @@ function syncViewState() {
     url.searchParams.delete("file");
     url.searchParams.delete("mode");
   }
-  window.history.replaceState(null, "", url);
+  if (state.overview) {
+    url.searchParams.set("overview", state.overview.project);
+    url.searchParams.set("otab", state.overview.tab);
+  } else {
+    url.searchParams.delete("overview");
+    url.searchParams.delete("otab");
+  }
+  // 打开总览记一条历史，浏览器后退能回到原来的文稿；其余变化只改当前这条。
+  if (push) window.history.pushState({ overview: true }, "", url);
+  else window.history.replaceState(window.history.state ?? null, "", url);
 }
 
 function readingPane() {
@@ -829,6 +863,8 @@ async function restoreViewState() {
   setActiveView(view);
   state.restored = true;
   restoreReadingPosition();
+  const overview = params.get("overview");
+  if (overview) void openOverview(overview, { tab: params.get("otab"), push: false });
   syncViewState();
 }
 
@@ -962,6 +998,7 @@ async function openFile(path, { force = false, selection } = {}) {
     setActiveView(deduceViewForPath(file.path));
     updateDocumentMeta();
     updateCursorPosition();
+    if (state.overview) hideOverview();
     elements.editorEmpty.hidden = true;
     elements.editorWorkspace.hidden = false;
     document.body.classList.add("document-open");
@@ -977,6 +1014,173 @@ async function openFile(path, { force = false, selection } = {}) {
     syncActionAvailability();
     elements.fileTree.removeAttribute("aria-busy");
   }
+}
+
+// 故事总览：渲染在 overview.js，这里只管取数、显示隐藏、地址栏和跳回原文件。
+const OVERVIEW_TABS = ["people", "progress", "threads"];
+const phoneLayout = window.matchMedia("(max-width: 720px)");
+
+function overviewTab(value) {
+  return OVERVIEW_TABS.includes(value) ? value : "people";
+}
+
+function syncOverviewRows() {
+  elements.fileTree.querySelectorAll(".overview-row").forEach((row) => {
+    const current = state.overview?.project === row.dataset.project;
+    row.dataset.active = String(current);
+    if (current) row.setAttribute("aria-current", "page");
+    else row.removeAttribute("aria-current");
+  });
+}
+
+function showOverviewPanel() {
+  elements.editorEmpty.hidden = true;
+  elements.editorWorkspace.hidden = true;
+  elements.overviewPanel.hidden = false;
+  document.body.classList.add("document-open", "overview-open");
+  syncOverviewRows();
+}
+
+function hideOverview() {
+  state.overview = null;
+  state.overviewSequence += 1;
+  elements.overviewPanel.hidden = true;
+  elements.overviewPanel.replaceChildren();
+  document.body.classList.remove("overview-open");
+  elements.editorWorkspace.hidden = !state.activeFile;
+  elements.editorEmpty.hidden = Boolean(state.activeFile);
+  syncOverviewRows();
+}
+
+function renderOverviewPanel({ focusTab = false } = {}) {
+  const overview = state.overview;
+  const view = window.StoryOverview;
+  if (!overview) return;
+  if (!view) {
+    // overview.js 没加载出来（网络中断、浏览器拦截）时给一句白话提示，不留空白页。
+    const message = document.createElement("p");
+    message.className = "ov-empty overview-fallback";
+    message.textContent = "故事总览没有加载出来，请刷新页面再试。";
+    const back = document.createElement("button");
+    back.type = "button";
+    back.className = "secondary-button";
+    back.textContent = "返回";
+    back.addEventListener("click", closeOverview);
+    elements.overviewPanel.replaceChildren(message, back);
+    return;
+  }
+  if (!overview.data) {
+    view.message(elements.overviewPanel, overview.project.split("/").pop(), overview.error || "正在整理人物、进程和伏笔…", closeOverview);
+    return;
+  }
+  view.render(elements.overviewPanel, overview.data, {
+    tab: overview.tab,
+    focusTab,
+    readOnly: state.readOnly,
+    canOpen: (path) => Boolean(path) && (!state.readOnly || /\.(md|txt)$/i.test(path)),
+    openSource: openOverviewSource,
+    onClose: closeOverview,
+    onTab: (tab, { focus = false } = {}) => {
+      overview.tab = overviewTab(tab);
+      renderOverviewPanel({ focusTab: focus });
+      syncViewState();
+    },
+  });
+}
+
+async function openOverview(project, { tab, push = true, focus = push } = {}) {
+  if (typeof project !== "string" || !project) return;
+  const sameProject = state.overview?.project === project;
+  const nextTab = overviewTab(tab ?? state.overview?.tab);
+  const pushHistory = push && !state.overview;
+  state.overview = { project, tab: nextTab, data: sameProject ? state.overview.data : null, error: "" };
+  const sequence = ++state.overviewSequence;
+  showOverviewPanel();
+  renderOverviewPanel();
+  syncViewState({ push: pushHistory });
+  try {
+    const data = await requestJson(`/api/overview?project=${encodeURIComponent(project)}`);
+    if (sequence !== state.overviewSequence) return;
+    state.overview.data = data;
+  } catch (error) {
+    if (sequence !== state.overviewSequence) return;
+    state.overview.error = error.message;
+    showToast(error.message, "error");
+  }
+  renderOverviewPanel();
+  if (focus && sequence === state.overviewSequence) {
+    elements.overviewPanel.querySelector(".overview-back")?.focus({ preventScroll: true });
+  }
+}
+
+function closeOverview() {
+  if (!state.overview) return;
+  // 总览是这个页面里打开的，就退回打开前那条历史；从链接直接进来的，原地关掉。
+  if (window.history.state?.overview) {
+    window.history.back();
+    return;
+  }
+  hideOverview();
+  if (phoneLayout.matches || !state.activeFile) document.body.classList.remove("document-open");
+  syncViewState();
+}
+
+window.addEventListener("popstate", () => {
+  if (!state.restored) return;
+  const params = new URLSearchParams(window.location.search);
+  const project = params.get("overview");
+  if (project) {
+    if (state.overview?.project === project) {
+      state.overview.tab = overviewTab(params.get("otab"));
+      renderOverviewPanel();
+    } else {
+      void openOverview(project, { tab: params.get("otab"), push: false });
+    }
+  } else if (state.overview) {
+    hideOverview();
+    if (phoneLayout.matches || !state.activeFile) document.body.classList.remove("document-open");
+  }
+});
+
+// 从总览跳到原文件：先记一条历史，后退还能回到总览。
+async function openOverviewSource(path, line) {
+  if (!path || state.loadingFile || !confirmDiscard()) return;
+  window.history.pushState(null, "", window.location.href);
+  await openFile(path, { force: true });
+  if (state.activeFile?.path !== path) {
+    window.history.back();
+    return;
+  }
+  if (Number.isInteger(line) && line > 1) {
+    window.requestAnimationFrame(() => window.requestAnimationFrame(() => jumpToLine(line)));
+  }
+}
+
+function jumpToLine(line) {
+  if (state.mode === "preview") {
+    let target = null;
+    elements.previewPane.querySelectorAll("[data-line]").forEach((block) => {
+      if (Number(block.dataset.line) <= line) target = block;
+    });
+    if (!target) return;
+    target.scrollIntoView({ block: "start" });
+    target.classList.add("review-flash");
+    window.setTimeout(() => target.classList.remove("review-flash"), 1600);
+    return;
+  }
+  const input = elements.editorInput;
+  const lines = input.value.split("\n");
+  const offset = lines.slice(0, line - 1).reduce((total, text) => total + text.length + 1, 0);
+  // 量出这一行之前的内容有多高，再把它滚到编辑区上部；折行的长段落也算得准。
+  const full = input.value;
+  input.value = full.slice(0, offset);
+  const before = input.scrollHeight;
+  input.value = full;
+  input.setSelectionRange(offset, offset);
+  input.scrollTop = before <= input.clientHeight ? 0 : before - input.clientHeight / 4;
+  input.focus({ preventScroll: true });
+  updateCursorPosition();
+  scheduleLineNumbers();
 }
 
 function escapeHtml(value) {
