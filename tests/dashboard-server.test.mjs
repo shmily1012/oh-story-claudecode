@@ -973,6 +973,32 @@ describe("LAN access", () => {
     assert.equal((await fetch(`${baseUrl}/api/workspace`)).status, 401);
   });
 
+  test("--no-passphrase opens LAN reading without a key but keeps the network and read-only limits", async () => {
+    assert.equal(parseCliArguments(["--lan", "--no-passphrase"]).noPassphrase, true);
+    assert.throws(
+      () => parseCliArguments(["--no-passphrase"]),
+      (error) => error instanceof DashboardError && error.code === "no_passphrase_requires_lan",
+    );
+    assert.deepEqual(lanUrls("192.168.1.5", 1, undefined, {}), ["http://192.168.1.5:1/"]);
+
+    const root = await createWorkspace();
+    const baseUrl = await startServer(root, { lan: true, openAccess: true, clientAddress: () => "192.168.1.20" });
+    const workspace = await fetch(`${baseUrl}/api/workspace`);
+    assert.equal(workspace.status, 200);
+    assert.deepEqual((await workspace.json()).access, { readOnly: true, network: true, passphrase: false });
+    const page = await fetch(`${baseUrl}/`);
+    assert.match(await page.text(), /app\.js/);
+    const write = await fetch(`${baseUrl}/api/file`, {
+      method: "PUT",
+      headers: jsonHeaders(),
+      body: JSON.stringify({ path: "长篇/示例书/大纲/总纲.md", content: "x" }),
+    });
+    assert.equal(write.status, 403);
+
+    const publicUrl = await startServer(root, { lan: true, openAccess: true, clientAddress: () => "8.8.8.8" });
+    assert.equal((await fetch(`${publicUrl}/api/workspace`)).status, 403);
+  });
+
   test("classifies clients by socket address and prints one URL per external IPv4 interface", () => {
     for (const address of ["127.0.0.1", "127.8.9.10", "::1", "::ffff:127.0.0.1"]) {
       assert.equal(isLoopbackAddress(address), true, address);
@@ -1032,7 +1058,7 @@ describe("LAN access", () => {
     const cookie = setCookie.split(";")[0];
     const workspace = await fetch(`${baseUrl}/api/workspace`, { headers: { Cookie: cookie } });
     assert.equal(workspace.status, 200);
-    assert.deepEqual((await workspace.json()).access, { readOnly: true, network: true });
+    assert.deepEqual((await workspace.json()).access, { readOnly: true, network: true, passphrase: true });
     const file = await fetch(
       `${baseUrl}/api/file?path=${encodeURIComponent("长篇/示例书/大纲/总纲.md")}`,
       { headers: { Cookie: cookie } },
@@ -1097,7 +1123,7 @@ describe("LAN access", () => {
     const baseUrl = await startServer(root, { lan: true, passphrase: PASSPHRASE });
     const filePath = "长篇/示例书/正文/第001章.md";
     const workspace = await fetch(`${baseUrl}/api/workspace`).then((response) => response.json());
-    assert.deepEqual(workspace.access, { readOnly: false, network: true });
+    assert.deepEqual(workspace.access, { readOnly: false, network: true, passphrase: true });
     const loaded = await fetch(`${baseUrl}/api/file?path=${encodeURIComponent(filePath)}`).then((response) =>
       response.json(),
     );
@@ -1118,7 +1144,7 @@ describe("LAN access", () => {
     assert.equal(response.status, 403);
     assert.equal(JSON.parse(response.body).error.code, "invalid_host");
     const workspace = await fetch(`${baseUrl}/api/workspace`).then((result) => result.json());
-    assert.deepEqual(workspace.access, { readOnly: false, network: false });
+    assert.deepEqual(workspace.access, { readOnly: false, network: false, passphrase: false });
   });
 });
 

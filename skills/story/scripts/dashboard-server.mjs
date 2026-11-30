@@ -1282,7 +1282,7 @@ function loginPage(message = "", next = "") {
 }
 
 // 局域网访问控制：按连接的对端地址区分本机与其他设备，Host 头只用来降级（防 DNS 重绑定），从不用来放行。
-function createAccessControl({ passphrase, clientAddress, now }) {
+function createAccessControl({ passphrase, openAccess = false, clientAddress, now }) {
   const sessions = new Map();
   const failures = new Map();
   let recentFailures = [];
@@ -1373,6 +1373,8 @@ function createAccessControl({ passphrase, clientAddress, now }) {
     if (loopbackPeer && LOOPBACK_HOSTS.has(normalizedHostname(request.headers.host))) {
       return { remote: false };
     }
+    // 免口令：局域网设备直接以只读身份进入，网段限制和只读限制照旧。
+    if (openAccess) return { remote: true };
     const isGet = request.method === "GET" || request.method === "HEAD";
     if (isGet && ["/health", "/tokens.css", "/styles.css"].includes(url.pathname)) {
       return { remote: true };
@@ -1417,16 +1419,17 @@ export function createDashboardServer({
   lan = false,
   allowNetwork = false,
   passphrase,
+  openAccess = false,
   clientAddress = (request) => request.socket.remoteAddress,
   now = Date.now,
 }) {
   const workspaceRoot = resolve(root);
   // allowNetwork 是旧名字，和 lan 一样进入口令保护模式；不再存在免口令的网络访问。
   const networkMode = lan || allowNetwork;
-  if (networkMode && (typeof passphrase !== "string" || passphrase.length < MIN_PASSPHRASE_LENGTH)) {
+  if (networkMode && !openAccess && (typeof passphrase !== "string" || passphrase.length < MIN_PASSPHRASE_LENGTH)) {
     throw new DashboardError(400, "passphrase_required", `局域网模式需要至少 ${MIN_PASSPHRASE_LENGTH} 位访问口令`);
   }
-  const authorize = networkMode ? createAccessControl({ passphrase, clientAddress, now }) : null;
+  const authorize = networkMode ? createAccessControl({ passphrase, openAccess, clientAddress, now }) : null;
   return createServer(async (request, response) => {
     try {
       const url = new URL(request.url || "/", "http://127.0.0.1");
@@ -1445,7 +1448,7 @@ export function createDashboardServer({
       if (request.method === "GET" && url.pathname === "/api/workspace") {
         sendJson(response, 200, {
           ...(await scanWorkspace(workspaceRoot)),
-          access: { readOnly: access.remote, network: networkMode },
+          access: { readOnly: access.remote, network: networkMode, passphrase: networkMode && !openAccess },
         });
         return;
       }
@@ -1545,6 +1548,7 @@ export function parseCliArguments(argv) {
     port: envPort !== undefined && envPort !== "" ? Number(envPort) : 43110,
     open: false,
     lan: false,
+    noPassphrase: false,
   };
   let hostGiven = Boolean(process.env.STORY_DASHBOARD_HOST);
   let rawPort = envPort !== undefined && envPort !== "" ? String(envPort) : "43110";
@@ -1576,6 +1580,8 @@ export function parseCliArguments(argv) {
     } else if (value === "--lan" || value === "--allow-network") {
       // --allow-network 是旧参数，现在等同于 --lan：其他设备要输口令，且只能阅读和批注。
       options.lan = true;
+    } else if (value === "--no-passphrase") {
+      options.noPassphrase = true;
     } else if (value === "--help" || value === "-h") {
       options.help = true;
     } else {
@@ -1588,6 +1594,9 @@ export function parseCliArguments(argv) {
   }
   if (!/^\d+$/.test(rawPort) || !Number.isInteger(options.port) || options.port < 0 || options.port > 65535) {
     throw new DashboardError(400, "invalid_port", "端口必须是 0–65535 的整数");
+  }
+  if (options.noPassphrase && !options.lan) {
+    throw new DashboardError(400, "no_passphrase_requires_lan", "--no-passphrase 只能和 --lan 一起用");
   }
   if (options.lan && !hostGiven) {
     options.host = "0.0.0.0";
@@ -1659,6 +1668,7 @@ export function pathsReferToSameFile(left, right) {
 }
 
 export function lanUrls(host, port, passphrase, interfaces = networkInterfaces()) {
+  const query = passphrase ? `/?key=${encodeURIComponent(passphrase)}` : "/";
   const hosts = ["0.0.0.0", "::"].includes(host)
     ? Object.values(interfaces)
         .flat()
@@ -1668,7 +1678,7 @@ export function lanUrls(host, port, passphrase, interfaces = networkInterfaces()
   // 只列出会被放行的局域网私有地址；公网和回环地址不列。
   return [...new Set(hosts)]
     .filter((address) => isPrivateNetworkAddress(address))
-    .map((address) => `http://${address.includes(":") ? `[${address}]` : address}:${port}/?key=${encodeURIComponent(passphrase)}`);
+    .map((address) => `http://${address.includes(":") ? `[${address}]` : address}:${port}${query}`);
 }
 
 function printHelp() {
@@ -1684,6 +1694,7 @@ Options:
   --open             启动后用系统默认浏览器打开
   --lan              允许同一局域网的手机/平板凭口令阅读和批注（不能改原文）
   --allow-network    旧参数，等同于 --lan
+  --no-passphrase    配合 --lan：局域网设备免口令直接阅读和批注（只在信得过的家庭网络里用）
 
 Environment:
   STORY_DASHBOARD_PASSPHRASE  局域网模式的固定口令（至少 12 位）；不设则每次启动随机生成
@@ -1700,13 +1711,13 @@ async function main() {
 
   const workspace = await existingRealRoot(options.root);
   let passphrase;
-  if (options.lan) {
+  if (options.lan && !options.noPassphrase) {
     passphrase = process.env.STORY_DASHBOARD_PASSPHRASE || generatePassphrase();
     if (passphrase.length < MIN_PASSPHRASE_LENGTH) {
       throw new DashboardError(400, "passphrase_too_short", `STORY_DASHBOARD_PASSPHRASE 至少需要 ${MIN_PASSPHRASE_LENGTH} 位`);
     }
   }
-  const server = createDashboardServer({ root: workspace, lan: options.lan, passphrase });
+  const server = createDashboardServer({ root: workspace, lan: options.lan, passphrase, openAccess: Boolean(options.noPassphrase) });
   const port = await listen(server, options.host, options.port);
   const wildcard = ["0.0.0.0", "::"].includes(options.host);
   const displayHost = wildcard ? "127.0.0.1" : options.host.includes(":") ? `[${options.host}]` : options.host;
@@ -1723,8 +1734,12 @@ async function main() {
     if (!addresses.length) {
       console.log("没有找到可用的局域网地址：请确认电脑已连上家里或办公室的网络（只接受私有网段的设备）。");
     }
-    console.log(`访问口令：${passphrase}`);
-    console.log("提醒：同一网络里拿到口令的人都能阅读工作区里的文稿并留下批注，但不能修改或删除原文。用完请关闭服务。");
+    if (passphrase) {
+      console.log(`访问口令：${passphrase}`);
+    } else {
+      console.log("访问口令：无（已关闭口令，同一网络里的设备都能直接打开）");
+    }
+    console.log(`提醒：同一网络里${passphrase ? "拿到口令的人" : "的任何设备"}都能阅读工作区里的文稿并留下批注，但不能修改或删除原文。用完请关闭服务。`);
   }
   if (options.open) {
     openBrowser(url);

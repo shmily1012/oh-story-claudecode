@@ -613,7 +613,7 @@ function applyAccess(access = {}) {
   state.network = Boolean(access.network);
   document.body.classList.toggle("read-only", state.readOnly);
   elements.editorInput.readOnly = state.readOnly;
-  elements.logoutButton.hidden = !state.readOnly;
+  elements.logoutButton.hidden = !state.readOnly || access.passphrase === false;
   setConnection("online", state.readOnly ? "局域网 · 只读" : state.network ? "已开局域网" : "仅本机");
   if (state.readOnly && state.mode !== "preview" && state.activeFile) setMode("preview");
 }
