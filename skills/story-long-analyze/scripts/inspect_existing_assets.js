@@ -10,7 +10,18 @@
 
 const fs = require("fs");
 const path = require("path");
-const { decodeUtf8Strict, parseCsvRows, parseStrictInt, isAsciiDigits } = require("./build_chapter_index.js");
+const {
+  decodeUtf8Strict,
+  parseCsvRows,
+  parseStrictInt,
+  isAsciiDigits,
+  isDir,
+  isNonEmptyFile: nonempty,
+  existsPath,
+  readNonEmptyUtf8: readText,
+  countOccurrences,
+} = require("./build_chapter_index.js");
+const { validateLongOutput } = require("./validate_long_output.js");
 
 const SUMMARY_RE = /^第0*(\d+)章_摘要\.md$/;
 const GOLDEN_RE = /^第0*(\d+)章_深度拆解\.md$/;
@@ -46,48 +57,11 @@ function resolveReal(targetPath) {
   }
 }
 
-function isDir(dirPath) {
-  try {
-    return fs.statSync(dirPath).isDirectory();
-  } catch {
-    return false;
-  }
-}
-
-function nonempty(filePath) {
-  try {
-    const stat = fs.statSync(filePath);
-    return stat.isFile() && stat.size > 0;
-  } catch {
-    return false;
-  }
-}
-
 function anyNonempty(paths) {
   for (const p of paths) {
     if (nonempty(p)) return true;
   }
   return false;
-}
-
-function readText(filePath) {
-  if (!nonempty(filePath)) {
-    return null;
-  }
-  try {
-    return decodeUtf8Strict(fs.readFileSync(filePath)).replace(/\r\n/g, "\n").replace(/\r/g, "\n");
-  } catch {
-    return null;
-  }
-}
-
-function existsPath(filePath) {
-  try {
-    fs.statSync(filePath);
-    return true;
-  } catch {
-    return false;
-  }
 }
 
 function readProgress(filePath) {
@@ -188,18 +162,6 @@ function readIndexIdentities(filePath) {
   } catch {
     return [];
   }
-}
-
-function countOccurrences(haystack, needle) {
-  let count = 0;
-  let pos = 0;
-  while (true) {
-    const idx = haystack.indexOf(needle, pos);
-    if (idx === -1) break;
-    count += 1;
-    pos = idx + needle.length;
-  }
-  return count;
 }
 
 function readManagedStages(text) {
@@ -691,15 +653,21 @@ function inspect(rootArg, expectedOverride) {
     const legacyCompleted = finalState === "completed" || finalState === "completed_with_errors";
     if (!primary.emotion_module) stageRepairs.push("stage3_emotion");
     if (!primary.rhythm) stageRepairs.push("stage3_rhythm");
-    if (!legacyCompleted && (!assets.characters || !assets.settings)) stageRepairs.push("stage4");
+    if ((!legacyCompleted || Boolean(managedStages.stage4)) && (!assets.characters || !assets.settings)) stageRepairs.push("stage4");
     if (!assets.report) stageRepairs.push("stage5");
     if (!assets.style) stageRepairs.push("stage6_style");
     for (const stage of ["stage3", "stage4", "stage5", "stage6"]) {
       const row = managedStages[stage];
-      if (row && row.status !== "completed" && !stageRepairs.includes(stage)) {
+      const hasRepair = () => stageRepairs.includes(stage) || stageRepairs.some((item) => item.startsWith(stage + "_"));
+      if (row && row.status !== "completed" && !hasRepair()) {
         stageRepairs.push(stage);
+      } else if (row && row.status === "completed" && row.output && !hasRepair()) {
+        const recordedOutputs = row.output.split(";").map((item) => item.trim()).filter(Boolean);
+        if (recordedOutputs.some((relPath) => !nonempty(path.join(root, relPath)))) {
+          stageRepairs.push(stage);
+        }
       } else if (managedStatePresent && !legacyCompleted && !row) {
-        if (!stageRepairs.includes(stage) && !stageRepairs.some((item) => item.startsWith(stage + "_"))) {
+        if (!hasRepair()) {
           stageRepairs.push(stage);
         }
       }
@@ -740,6 +708,8 @@ function inspect(rootArg, expectedOverride) {
   }
 
   const [sourceHash, sourceHashPath] = readSourceHash([path.join(root, "_progress.md")]);
+  const contractAudit = validateLongOutput(root);
+  const contractWarnings = contractAudit.errors || [];
 
   const preferredByChapterObj = {};
   for (const ch of Array.from(preferredKinds.keys()).sort((a, b) => a - b)) {
@@ -794,6 +764,7 @@ function inspect(rootArg, expectedOverride) {
     chapter_mapping_blocked_chapters: mappingBlockedChapters,
     chapter_mapping_author_message: mapping ? mapping.author_message : null,
     provenance_requires_review: mixedSources || (hasAny && schema === null),
+    contract_warnings: contractWarnings,
     conflicts,
     notes: [
       "本检查只扫描传入书目目录中的上游标准路径，不扫描其他项目或磁盘。",
