@@ -689,7 +689,9 @@ class TrackingCommitTests(unittest.TestCase):
         delta["result"] = "江晨在看片会上保住原版，并当场剪出新预告。"
         self.run_tool("commit", draft)
         after = record_path.read_text(encoding="utf-8")
-        self.assertEqual(after, before.replace(first["delta"]["result"], delta["result"]))
+        # 第2章写完才重登，只多一行说明，其余逐字保留
+        self.assertIn("\n- 重登：写到第2章时\n", after)
+        self.assertEqual(after.replace("- 重登：写到第2章时\n", ""), before.replace(first["delta"]["result"], delta["result"]))
         self.run_tool("check")
 
     def test_revision_keeps_the_chapter_retirement_log(self) -> None:
@@ -1665,6 +1667,117 @@ class TrackingCommitTests(unittest.TestCase):
         self.run_tool("commit", tx)
         self.run_tool("check", extra=["--strict"])
 
+    def recommit(self, chapter: int, edit=None) -> None:
+        """照「draft 后原样提交」重登较早的章。"""
+        document = read_json(Path(json.loads(self.run_tool("draft", extra=["--chapter", str(chapter)]).stdout)["draft"]))
+        if edit:
+            edit(document)
+        self.run_tool("commit", document)
+
+    def unmark(self, chapter: int) -> None:
+        """旧版本重登的记录没有标记。"""
+        path = self.project / f"追踪/逐章记录/第{chapter:03d}章.md"
+        write_text(path, "".join(line for line in read_text(path).splitlines(True) if not line.startswith("- 重登：")))
+
+    def test_rewind_does_not_trust_records_rewritten_after_the_target_chapter(self) -> None:
+        self.rewind_book()
+        self.recommit(1)
+        for marked in (True, False):
+            with self.subTest(marked=marked):
+                if not marked:
+                    self.unmark(1)
+                payload = json.loads(self.run_tool("rewind", extra=["--through", "3", "--force"]).stdout)
+                draft = read_json(Path(payload["draft"]))
+                review = {item["item"]: item["note"] for item in payload["needs_review"]}
+                self.assertEqual(draft["foreshadow"][0]["status"], "已埋")
+                event = draft["timeline_events"][0]
+                self.assertEqual((event["reveal_status"], event["reveal_chapter"], event["reader_knowledge"]), ("未揭示", None, ""))
+                for item in ("foreshadow F001", "timeline_events E001"):
+                    self.assertNotIn("已按", review[item])
+                    self.assertIn("分不清是不是当时的值", review[item])
+                self.assertIn("客观事实和读者所知都要人工改", review["timeline_events E001"])
+        # 读者所知没填就执行不了，不会悄悄带着后来的揭示退回去
+        draft["context"]["position"].update(story_time="第三夜", scene="塔顶")
+        self.move_prose_after(3)
+        self.assertIn("reader_knowledge must not be empty",
+                      self.run_tool("rewind", draft, extra=["--through", "3"], expect=2).stderr)
+
+    def test_rewind_lists_values_changed_by_a_late_revision_of_an_early_chapter(self) -> None:
+        self.rewind_book()
+
+        def edit(document: dict[str, object]) -> None:
+            document["delta"]["foreshadow_changes"] = [{"id": "F004", "summary": "后补的暗门", "planted_chapter": 2,
+                                                         "planned_resolution_chapter": None, "status": "已回收", "importance": "低"}]
+
+        self.recommit(2, edit)
+        self.assertEqual(self.read_state()["foreshadow"]["F004"]["updated_chapter"], 2)
+        payload, draft = self.rewind_draft()
+        review = {item["item"]: item["note"] for item in payload["needs_review"]}
+        self.assertIn("第2章是写到第6章时重登的，改了这条", review["foreshadow F004"])
+        self.assertEqual({row["id"]: row["status"] for row in draft["foreshadow"]}["F004"], "已埋")
+
+    def test_rewind_uses_a_record_rewritten_before_the_target_chapter(self) -> None:
+        self.rewind_book()
+        self.move_prose_after(3)
+        self.run_tool("rewind", self.filled_rewind(), extra=["--through", "3"])
+        self.recommit(1, lambda document: document["delta"]["foreshadow_changes"][0].update(summary="塔底的铜锁"))
+        later = transaction(4)
+        later["delta"]["foreshadow_changes"] = [{"id": "F001", "summary": "锁开了", "planted_chapter": 1,
+                                                  "planned_resolution_chapter": None, "status": "已回收", "importance": "中"}]
+        later["context"]["long_term_constraints"] = ["灯塔夜里不能点灯"]
+        self.run_tool("commit", later)
+        payload, draft = self.rewind_draft()
+        self.assertEqual((draft["foreshadow"][0]["summary"], draft["foreshadow"][0]["status"]), ("塔底的铜锁", "已埋"))
+        self.assertIn("已按第1章的记录还原", {item["item"]: item["note"] for item in payload["needs_review"]}["foreshadow F001"])
+
+    def test_rewind_keeps_clues_of_people_and_threads_removed_later(self) -> None:
+        self.rewind_book()
+        self.recommit(2)
+        record = self.project / "追踪/逐章记录/第002章.md"
+        self.assertIn("- 老葛｜核心｜", read_text(record))
+        # 旧版本重登会把已退场的核心角色改记成临时
+        for text in (read_text(record), read_text(record).replace("老葛｜核心", "老葛｜临时"), "# 第002章 · 旧章2\n- 结果：第2章的结果\n"):
+            write_text(record, text)
+            payload = json.loads(self.run_tool("rewind", extra=["--through", "3", "--force"]).stdout)
+            review = {item["item"]: item["note"] for item in payload["needs_review"]}
+            self.assertIn("第5章退场", review["character_snapshots.老葛"])
+            self.assertIn("第5章删了，第3章末可能还在", review["foreshadow F002"])
+
+    def test_verbatim_recommit_keeps_the_title_drift_warning(self) -> None:
+        self.rewind_book()
+        outline = self.project / "大纲/细纲_第004章.md"
+        write_text(outline, read_text(outline).replace("旧章4", "全新剧情"))
+        draft = json.loads(self.run_tool("draft", extra=["--chapter", "4"]).stdout)
+        self.assertEqual(read_json(Path(draft["draft"]))["chapter_title"], "旧章4")
+        self.assertIn("沿用已登记的《旧章4》，细纲现在叫《全新剧情》", draft["fill"])
+        self.run_tool("commit", read_json(Path(draft["draft"])))
+        drifts = json.loads(self.run_tool("check").stdout)["drift_warnings"]
+        self.assertEqual([item["type"] for item in drifts], ["outline_title_drift"])
+
+    def test_rewind_separates_merged_chapters_that_straddle_the_target(self) -> None:
+        self.rewind_book()
+        write_text(self.project / "正文/第002-005章_合章.md", "旧")
+        payload = self.rewind_draft()[0]
+        self.assertEqual(payload["prose_to_split"], ["正文/第002-005章_合章.md"])
+        self.assertNotIn("正文/第002-005章_合章.md", payload["prose_to_move"])
+        self.assertIn("先把第3章及以前的拆出来留在 正文/", payload["fill"])
+        refused = self.run_tool("rewind", self.filled_rewind(), extra=["--through", "3"], expect=2).stderr
+        self.assertIn("正文/第002-005章_合章.md 是跨过第3章的合章", refused)
+
+    def test_null_snapshot_list_means_not_written(self) -> None:
+        self.init()
+        self.run_tool("commit", transaction(1, character=True))
+        before = self.read_state()["characters"]["江晨"]
+        document = transaction(2, character=True)
+        document["character_snapshots"] = {"江晨": {"state": "改了", "knowledge": None, "relationships": []}}
+        self.run_tool("commit", document)
+        self.assertEqual(self.read_state()["characters"]["江晨"], {**before, "state": "改了", "relationships": []})
+
+    def test_rewind_refuses_a_fresh_draft_when_later_records_are_missing(self) -> None:
+        self.rewind_book()
+        (self.project / "追踪/逐章记录/第005章.md").unlink()
+        self.assertIn("先用 draft 按修订补交这几章的记录", self.run_tool("rewind", extra=["--through", "3"], expect=2).stderr)
+
     def test_rewind_refusals_write_nothing(self) -> None:
         self.rewind_book()
         document = self.filled_rewind()
@@ -1740,13 +1853,27 @@ class TrackingCommitTests(unittest.TestCase):
         for target in ("伏笔.md", "_tracking-state.json"):
             node_eval(fail_script, TOOL, self.project, json.dumps(document, ensure_ascii=False), target)
             self.assertEqual(self.read_state()["state_revision"], 6)
-            self.run_tool("check", extra=["--strict"], expect=2)
-            self.assertTrue(json.loads(self.run_tool("check").stdout)["drift_warnings"])
+            complete = str(self.project / ".story/backup/追踪_第6章_修订6")
+            strict = self.run_tool("check", extra=["--strict"], expect=2).stderr
+            self.assertIn("上次 rewind 退到第3章末没做完", strict)
+            self.assertIn(complete, strict)
+            warnings = json.loads(self.run_tool("check").stdout)["drift_warnings"]
+            self.assertEqual([(item["type"], item["through"]) for item in warnings], [("rewind_interrupted", 3)])
+            self.assertEqual(Path(warnings[0]["backup"]).resolve(), Path(complete).resolve())
+            self.assertIn("--input", warnings[0]["prompt"])
+        # 后面几章的记录已删，重新生成草稿会把后来的人物当成第3章末的：拒绝，并指向完整备份
+        draft_before = read_text(self.project / ".story/work/rewind.json")
+        for extra in (["--through", "3"], ["--through", "3", "--force"]):
+            refused = self.run_tool("rewind", extra=extra, expect=2).stderr
+            self.assertIn("第4、5、6章的逐章记录不见了", refused)
+            self.assertIn(complete, refused)
+        self.assertEqual(read_text(self.project / ".story/work/rewind.json"), draft_before)
         payload = json.loads(self.run_tool("rewind", document, extra=["--through", "3"]).stdout)
         self.assertEqual(payload["state_revision"], 7)
-        # 第一份备份是中断前的完整追踪，重跑不覆盖它
-        self.assertEqual([Path(item).name for item in payload["earlier_backups"]], ["追踪_第6章_修订6", "追踪_第6章_修订6_2"])
-        self.assertEqual(snapshot_tree(Path(payload["earlier_backups"][0])), original)
+        # 接着做时返回的就是中断前的完整追踪，不另存半套
+        self.assertTrue(payload["resumed"])
+        self.assertEqual([path.name for path in (self.project / ".story/backup").iterdir()], ["追踪_第6章_修订6"])
+        self.assertEqual(snapshot_tree(Path(payload["backup"])), original)
         self.assertEqual(json.loads(self.run_tool("check", extra=["--strict"]).stdout)["drift_warnings"], [])
 
     def test_check_reports_outline_titles_that_moved_away_from_committed_prose(self) -> None:
@@ -1773,7 +1900,7 @@ class TrackingCommitTests(unittest.TestCase):
         self.assertEqual([item["chapters"] for item in drifts()], [[4, 5, 6]])
         # 按新章名提交修订后不再提醒
         revision = read_json(Path(json.loads(self.run_tool("draft", extra=["--chapter", "6"]).stdout)["draft"]))
-        self.assertEqual(revision["chapter_title"], "新章6")
+        revision["chapter_title"] = "新章6"
         self.run_tool("commit", revision)
         self.assertEqual([item["chapters"] for item in drifts()], [[4, 5]])
 
