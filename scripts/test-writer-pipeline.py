@@ -509,6 +509,38 @@ class PipelineTests(unittest.TestCase):
         self.assertIn(str(work), prompt)
         self.assertNotIn('前组', prompt)
         self.assertFalse((self.book / '正文').exists() and any((self.book / '正文').iterdir()))
+        # 留档后 stdout 只剩核对报告，主会话不用再截断输出、把提醒一起截掉。
+        self.assertIn('以下不进 prompt', result.stdout)
+        self.assertNotIn('写作硬底线', result.stdout)
+        self.assertIn('写作硬底线', prompt)
+
+    def test_task_packages_name_the_workspace_root_for_references(self):
+        # 一个工作区放多本书：参考文件部署在工作区，子代理曾去书目录下找而漏读。
+        book = self.move_book('多书', '雾港 来信')
+        workspace = Path(self.tmp.name) / '多书'
+        marker = '项目根（参考文件从这里按你的路径规则解析，不在书目录下找）：'
+        self.assertNotIn(marker, self.build().stdout)
+        (workspace / '.story-deployed').write_text('agents_version: 47\n', encoding='utf-8')
+        expected = f'{marker}{workspace.resolve()}'
+        prompt = self.build()
+        self.assertEqual(prompt.returncode, 0, prompt.stderr)
+        self.assertIn(expected, prompt.stdout)
+        brief = self.call('build_architect_brief.js', '--project', book, '--task', 'world')
+        self.assertEqual(brief.returncode, 0, brief.stderr)
+        self.assertIn(expected, (book / '.story/work/排纲/核心设定.md').read_text(encoding='utf-8'))
+
+    def test_intent_and_length_come_from_the_outline(self):
+        outline = next((self.book / '大纲').glob('细纲_第*1章*.md'))
+        base = re.sub(r'(?m)^.*(?:核心事件|字数目标|字数范围).*\n?', '', outline.read_text(encoding='utf-8'))
+        for lines, expected in [
+            ('- 核心事件：沈砚拆穿假信\n- 字数目标：3000', '字数按整章写到 2640–3360 字'),
+            ('- 核心事件：沈砚拆穿假信\n- 字数目标：看情况', '字数目标按细纲执行'),
+        ]:
+            with self.subTest(lines=lines):
+                outline.write_text(f'{base}\n{lines}\n', encoding='utf-8')
+                prompt = self.build().stdout
+                self.assertIn('——— 本章意图（一句话）———\n沈砚拆穿假信', prompt)
+                self.assertIn(expected, prompt)
 
     def test_incomplete_replacements_keep_full_recall(self):
         original = self.volume.read_text(encoding='utf-8')

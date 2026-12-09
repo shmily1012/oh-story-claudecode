@@ -24,6 +24,7 @@ const {
   extractBenchmarkStyleMetrics,
   extractBenchmarkEmotionAlternation,
   extractSecondaryBenchmarkHints,
+  workspaceLine,
 } = require('./build_writer_prompt.js');
 const {
   parseBenchmarkPlotCatalog,
@@ -839,8 +840,10 @@ function build(task, volume, chapters, project = null, rulesOnly = false) {
   }
   parts.push(['SKILL.md（新增物三级）', NEW_ADDITION_TIERS]);
   parts.push(['按条件可读（包外）', conditionalReads(task)]);
+  const rootLine = rulesOnly || !project ? '' : workspaceLine(project);
   const body = [
     head +
+      (rootLine ? `\n\n${rootLine}` : '') +
       '\n\n包里流程写到的脚本命令（取段、`--check`、`check-outline-contract.js`）由主会话在你交付后跑，你不执行命令；需要的取段结果已放进包里。',
   ];
   for (const [name, text] of parts) {

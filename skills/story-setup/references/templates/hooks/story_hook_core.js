@@ -784,6 +784,12 @@ function outlineIsEmpty(file) {
   return Array.from(body.replace(/[ \t\r\n\f\v\u3000]/g, "")).length < OUTLINE_MIN_CHARS
 }
 
+// 书内 .story/ 放备份与临时稿，不是另一本书的正文。先解析软链接，避免借 .story 下的链接写回 正文/。
+function isStoryInternalPath(root, absolute) {
+  const relative = path.relative(canonicalPath(root), canonicalPath(absolute))
+  return relative.split(path.sep).includes(".story")
+}
+
 function proseBlockReason(root, absolute) {
   const base = path.basename(absolute)
   const parent = path.basename(path.dirname(absolute))
@@ -802,6 +808,7 @@ function proseBlockReason(root, absolute) {
   if (!match) return null
   const chapter = match[1]
   const book = path.dirname(path.dirname(absolute))
+  if (isStoryInternalPath(root, absolute)) return null
   const state = path.join(book, "追踪", "_tracking-state.json")
   // 这是守卫的 canonical case：agent 可能在任何脚手架存在前就首建 {书}/正文/第N章.md。
   // 是否“像一本书”不能作为放行条件；相对路径误判应在宿主 adapter 按 cwd 正确解析，而不是
@@ -837,7 +844,7 @@ function proseBlockReason(root, absolute) {
       // `cat > "$PROJ/正文/第001章.md"` 这类目标里的 shell 变量守卫展开不了，书目录按字面拼出来
       // 必然找不到细纲。仍然拦（fail closed），但如实说路径没解析出来，不谎报「缺少细纲」。
       if (UNEXPANDED_SHELL_VAR.test(safeRelative(root, absolute)) && !fs.existsSync(book)) {
-        return `⛔ 写正文被拦截：写入路径含未展开的 shell 变量（${safeRelative(root, absolute)}），守卫无法确认对应细纲。改用字面项目路径（如 书名/正文/第${chapter.padStart(3, "0")}章_标题.md）重新写入。`
+        return `⛔ 写正文被拦截：写入路径含未展开的 shell 变量（${safeRelative(root, absolute)}），守卫无法确认对应细纲。改用字面项目路径（如 书名/正文/第${chapter.padStart(3, "0")}章_标题.md；备份写字面路径 .story/backup/…）重新写入。`
       }
       return `⛔ 写正文被拦截：第 ${chapter} 章缺少细纲（${safeRelative(root, outlineDir)}/细纲_第${chapter.padStart(3, "0")}章.md）。先按 story-long-write 单章流程补建细纲再写正文。`
     }

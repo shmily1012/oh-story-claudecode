@@ -669,6 +669,17 @@ test("proseBlockReason, outlineIsEmpty, debt gate, trackingCheckpointIssue, and 
     assert.ok(!varReason.includes("缺少细纲"))
     assert.match(core.proseBlockReason(root, path.join(root, "$(pwd)/book/正文/第001章_y.md")), /未展开的 shell 变量/)
 
+    // Backups under .story/ are not a second book; every way back into 正文/ stays guarded
+    assert.equal(core.proseBlockReason(root, path.join(root, "long/.story/backup/旧稿/正文/第010章_旧.md")), null)
+    assert.match(core.proseBlockReason(root, path.join(root, "long/.story/../正文/第030章_x.md")), /缺少细纲/)
+    assert.match(core.proseBlockReason(root, path.join(root, "long/.story-old/正文/第010章_x.md")), /缺少细纲/)
+    if (process.platform !== "win32") {
+      fs.mkdirSync(path.join(root, "long/正文"), { recursive: true })
+      fs.mkdirSync(path.join(root, "long/.story/link"), { recursive: true })
+      fs.symlinkSync(path.join(root, "long/正文"), path.join(root, "long/.story/link/正文"))
+      assert.match(core.proseBlockReason(root, path.join(root, "long/.story/link/正文/第030章_x.md")), /缺少细纲/)
+    }
+
     // Prior-chapter toxic prose: softened from hard block to non-blocking pre-write advisory warning
     const debtCases = [
       ["debt", `# 第1章 旧\n\n${toxic}`, true],

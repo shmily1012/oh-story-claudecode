@@ -1014,7 +1014,7 @@ function normalizeDelta(value, { throughChapter, snapshots, existingCoreNames })
     requireCondition(
       !isCore || Object.prototype.hasOwnProperty.call(snapshots, name) || retiring.has(portableNameKey(name)),
       `core character ${name} changed but has no current snapshot: 把 draft 输出 current_snapshots` +
-        `（或 snapshot_files 里的 ${name}.json）中「${name}」的快照整份改成本章结束时的状态，放进 character_snapshots`
+        `（或 snapshot_files 里的 ${name}.json）中「${name}」有变化的字段改成本章结束时的状态，放进 character_snapshots（没写的字段沿用现值，列表写了就要写全）`
     );
     characterChanges.push({
       name,
@@ -1501,7 +1501,17 @@ function _normalizeTransaction(project, state, document, { allowGap = false } = 
     requireCondition(chapter <= last, `cannot revise unwritten chapter ${chapter}; last committed chapter is ${last}`);
   }
   const context = validateContextInput(root.context, { includeInitialFields: false });
-  const snapshots = normalizeSnapshots(root.character_snapshots ?? {});
+  const rawSnapshots = asMapping(root.character_snapshots ?? {}, 'character_snapshots');
+  const snapshots = normalizeSnapshots(
+    Object.fromEntries(
+      Object.entries(rawSnapshots).map(([name, value]) => [
+        name,
+        isPlainObject(value) && Object.prototype.hasOwnProperty.call(state.characters, name)
+          ? { ...state.characters[name], ...value }
+          : value,
+      ])
+    )
+  );
   const existingNames = new Map();
   for (const name of Object.keys(state.characters)) {
     existingNames.set(portableNameKey(name), name);
@@ -1765,8 +1775,8 @@ function warnEmptiedSnapshots(previousCharacters, updatedSnapshots, warningsOut 
     if (emptied.length) {
       emitWarning(
         `角色快照「${name}」把 ${emptied.join('、')}` +
-          ' 清空成了空列表；character_snapshots 提交的是角色完整当前状态，不是只写本章新增。' +
-          '若非有意清空，请从 draft 的 snapshot_files 读回完整快照修改后重提。',
+          ' 清空成了空列表；列表一旦写进 character_snapshots 就整列替换。' +
+          '若非有意清空，删掉该字段（沿用现值），或从 draft 的 snapshot_files 读回整列修改后重提。',
         warningsOut
       );
     }
@@ -2605,7 +2615,7 @@ function main(argv = process.argv.slice(2)) {
         fill =
           '只填 delta 里本章的变化；context 其余字段已是当前值，要撤下的长期约束或连贯性风险从 context 删掉并把原文放进 ' +
           'delta.retired_context_items；本章有变化的核心角色从 current_snapshots（未内联的大快照或久别回归角色读 snapshot_files 对应 JSON）' +
-          '取当前快照整份改好放进 character_snapshots，并在 character_changes 写一句变化。' +
+          '取当前值，只把有变化的字段放进 character_snapshots（没写的字段沿用现值；列表一旦写就写全，清空写 []；新角色四个单句字段必填），并在 character_changes 写一句变化。' +
           '多角色高潮章若逐章记录接近或超 2048 字节，先压已退场配角与已结算伏笔，保留在场核心变化。' +
           '每类条目照 shapes 的形状写，不要从脚本源码或 state 文件里另找格式。';
       }

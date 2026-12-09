@@ -249,6 +249,26 @@ class TrackingCommitTests(unittest.TestCase):
         self.assertEqual(len(self.read_state()["characters"]["江晨"]["relationships"]), 12)
         self.run_tool("check")
 
+    def test_partial_snapshot_keeps_unwritten_fields_of_an_existing_character(self) -> None:
+        self.init()
+        self.run_tool("commit", transaction(1, character=True))
+        before = self.read_state()["characters"]["江晨"]
+        partial = transaction(2, character=True)
+        partial["character_snapshots"] = {"江晨": {"state": "连夜赶稿后嗓子哑了"}}
+        self.run_tool("commit", partial)
+        self.assertEqual(self.read_state()["characters"]["江晨"], {**before, "state": "连夜赶稿后嗓子哑了"})
+        cleared = transaction(3, character=True)
+        cleared["character_snapshots"] = {"江晨": {"abilities_resources": []}}
+        completed = self.run_tool("commit", cleared)
+        self.assertIn("能力与资源", completed.stdout + completed.stderr)
+        self.assertEqual(self.read_state()["characters"]["江晨"]["abilities_resources"], [])
+        self.assertEqual(self.read_state()["characters"]["江晨"]["knowledge"], before["knowledge"])
+        newcomer = transaction(4)
+        newcomer["delta"]["character_changes"] = [{"name": "新人", "change": "首次登场"}]
+        newcomer["character_snapshots"] = {"新人": {"state": "只写了状态"}}
+        rejected = self.run_tool("commit", newcomer, expect=2)
+        self.assertIn("identity", rejected.stdout + rejected.stderr)
+
     def test_snapshot_target_warns_and_hard_cap_rejects_before_any_write(self) -> None:
         self.init()
         over_old_cap = transaction(1, character=True)

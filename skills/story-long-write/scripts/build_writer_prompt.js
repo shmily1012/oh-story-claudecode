@@ -21,7 +21,13 @@ const {
   isUnitCard,
   parse: parseVolume,
 } = require('./outline_view.js');
-const { WordcountError, resolveBookDir } = require('./wordcount_core.js');
+const {
+  WordcountError,
+  computeWordcountBands,
+  rangeFromOutline,
+  resolveBookDir,
+  targetFromOutline,
+} = require('./wordcount_core.js');
 const {
   WORK_ROOT,
   isFile,
@@ -149,6 +155,22 @@ function extractAny(text, names) {
     if (value !== null) return value;
   }
   return null;
+}
+
+// 一个工作区常放多本书：任务里的「项目目录」是书，参考文件却部署在工作区根，要明说。
+function workspaceLine(project) {
+  const { workspace, recognised } = findWorkspace(project);
+  return recognised ? `项目根（参考文件从这里按你的路径规则解析，不在书目录下找）：${workspace}` : '';
+}
+
+function chapterLengthRule(outlineText) {
+  try {
+    const { internal } = computeWordcountBands(targetFromOutline(outlineText), rangeFromOutline(outlineText));
+    return `字数按整章写到 ${internal.min}–${internal.max} 字`;
+  } catch (err) {
+    if (!(err instanceof WordcountError)) throw err;
+    return '字数目标按细纲执行';
+  }
 }
 
 function outlineGaps(outlineText) {
@@ -2160,9 +2182,11 @@ function build(project, chapter, report, options = {}) {
     return { prompt: null, errors: ['章名不能包含路径分隔符'] };
   }
 
+  const rootLine = workspaceLine(project);
   const parts = [
     `本次任务：写第 ${chapter} 章，全章一次写完。开始前先按「参考文件体系」逐行独立判定命中并读取，命中即必读，未命中不预加载；交付摘要里报出读了哪几个。`,
     `项目目录：${project}`,
+    ...(rootLine ? [rootLine] : []),
     `章节：第 ${chapter} 章`,
     `最终输出路径：${path.join(project, '正文', `第${pad3(chapter)}章_${title}.md`)}`,
   ];
@@ -2306,9 +2330,11 @@ function build(project, chapter, report, options = {}) {
     why.push('custom_style=false');
   }
 
+  const coreEvent = extractAny(outlineText, ['核心事件']) || '';
+  const lengthRule = chapterLengthRule(outlineText);
   const outlineToneHint = [
     targetEmotion || '',
-    extractAny(outlineText, ['核心事件']) || '',
+    coreEvent,
     extractAny(outlineText, ['章首钩子', '章首']) || '',
     extractAny(outlineText, ['爽点', '本章回报']) || '',
     chapter === 1 ? '开篇钩子' : '',
@@ -2499,8 +2525,8 @@ function build(project, chapter, report, options = {}) {
   }
 
   parts.push(
-    `——— 本章意图（一句话）———\n${SLOT_MARK}`,
-    `——— 作者本轮要求 ———\n${SLOT_MARK} 本轮字数范围、必发生、禁发生、停笔点与章尾要求；无写「无」。`,
+    `——— 本章意图（一句话）———\n${substantive(coreEvent) ? coreEvent : SLOT_MARK}`,
+    `——— 作者本轮要求 ———\n${SLOT_MARK} 只写作者这次另提、细纲里没有的要求；无写「无」。`,
     slotRecall,
     ...(goldenBench
       ? [
@@ -2613,7 +2639,7 @@ function build(project, chapter, report, options = {}) {
       '5. 写完必核跨章连续性与硬伤：① 时间线天数算术对得上（昨天/两天前/倒计时不撞车）；② 上章已埋或未埋的道具、账目、台词前后衔接，不凭空冒出未铺过的旧账或物件；③ 限知视角、在场人物与地域/时代/行业常识一致，拿不准的专业细节不硬编。',
     '检查分工：写手负责编排、内容覆盖和格式自检；主会话质量阶段负责语义去味及最终文件扫描，写手不重复整轮去味。',
     '本次照你的铁律 1-8 与被调用协议执行（细纲边界、正文形状、新增物三级、交付三附件均以你的定义为准）。',
-    `字数目标按细纲执行；整章一次写完，直接写到最终输出路径（临时文件只放 ${chapterWorkDir(project, chapter)}，不写 /tmp）；不拆逐点配额、不自测字数。`
+    `${lengthRule}；整章一次写完，直接写到最终输出路径（临时文件只放 ${chapterWorkDir(project, chapter)}，不写 /tmp）；不拆逐点配额、不自测字数。`
   );
 
   if (errors.length) {
@@ -2730,9 +2756,13 @@ function main(argv = process.argv.slice(2)) {
     report.push(`留档：${out}`);
   }
 
-  process.stdout.write(prompt);
-  process.stdout.write(`\n${'='.repeat(60)}\n`);
-  process.stdout.write('以上是 prompt 正文（空槽以外一字不改，照抄）。以下不进 prompt：\n\n');
+  if (args.out === null) {
+    process.stdout.write(prompt);
+    process.stdout.write(`\n${'='.repeat(60)}\n`);
+    process.stdout.write('以上是 prompt 正文（空槽以外一字不改，照抄）。以下不进 prompt：\n\n');
+  } else {
+    process.stdout.write('prompt 正文在留档文件里（空槽以外一字不改）。核对报告，以下不进 prompt：\n\n');
+  }
   for (const item of report) {
     process.stdout.write(`- ${item}\n`);
   }
@@ -2748,6 +2778,8 @@ if (require.main === module) {
 
 module.exports = {
   build,
+  findWorkspace,
+  workspaceLine,
   genreLine,
   matchGenreCards,
   matchGenreCardsFromText,

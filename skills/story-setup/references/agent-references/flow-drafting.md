@@ -8,7 +8,7 @@
 
 ### 缺文件先修（修好再写，本轮不硬写）
 
-- `tracking_commit.js check` 报错（exit 2）先修；仅 `drift_warnings` 先问作者吸回手改还是按 JSON 重建。
+- `tracking_commit.js check` 报错（exit 2）先修；`body_sha256_drift` 而故事没变（如去过味）：该章 `draft` 后原样 `chapter commit`；其他漂移先问吸回手改还是按 JSON 重建。
 - 已有正文缺 `_tracking-state.json`：先走 `/story-import`；新书第 1 章前读主会话追踪协议初始化第 0 章。
 - 缺细纲：写指定章按 `flow-outline.md` 补建并跑 `check-outline-contract.js`；日更批内停在该章前问作者。缺「目标情绪」「主角目标/关键选择」按卷纲补齐再写；半成品导入后续写第 N+1 章前，先在卷纲卷尾补一段覆盖该章的剧情段。
 - 临时文件只放 `{书目录}/.story/work/第NNN章/`，不写 `/tmp` 或书根。
@@ -16,17 +16,17 @@
 ### 日更批次控制（串行逐章，单轮最多 3 章）
 
 - 主会话**串行逐章**写（禁并发多章）。先跑 `tracking_commit.js check` 取下章号；每批 2–3 章，写满即停并做跨章核对（去重、高光期待、伏笔一致与待定项），不自动续批。
-- 缺旧信息由近到远定点查：`grep` `追踪/伏笔.md` 或 `追踪/角色状态/{名}.md` → 近 5 条 `追踪/逐章记录/` → 最多回读 1 章正文。
+- 缺旧信息由近到远查：`grep` `追踪/伏笔.md` 或 `追踪/角色状态/{名}.md` → 近 5 条 `追踪/逐章记录/` → 最多回读 1 章正文。
 
 ### 单章执行流程
 
-1. **取纲与上下文**：读 `大纲/细纲_第{N}章.md` + 跑 `outline_view.js --chapter {N} {卷纲路径}`（同段复用，不整读卷纲）+ `tracking_commit.js check` + 读 `追踪/上下文.md` 全 7 栏与细纲点名设定。
-2. **组装提示词与上文资料**：跑 `build_writer_prompt.js --project {书目录} --chapter {N} --out`（存纯 prompt、报告走 stdout；exit 2 修完重跑；自写查对标跑 `recall_long_benchmark.js --stage draft --chapter {N}`）。正文只吃语感与连续性（好句与复盘留 `--stage revise`），自动带出场近况、伏笔、原文例段与精简避坑；**动笔前必读 1–2 段原文例段**校准语感。
-3. **写正文**：整章一次写完，批准内容写完即停。已部署 `narrative-writer` 时按子代理派发手册派发；主会话自写时同步列新增物申报表（无写 `0`）。
+1. **取纲与上下文**：读 `大纲/细纲_第{N}章.md` + 跑 `outline_view.js --chapter {N} {卷纲路径}`（不整读卷纲）+ `tracking_commit.js check` + 读 `追踪/上下文.md` 全 7 栏与细纲点名设定。
+2. **组装提示词与上文资料**：跑 `build_writer_prompt.js --project {书目录} --chapter {N} --out`（报告走 stdout；exit 2 修完重跑；自写查对标跑 `recall_long_benchmark.js --stage draft --chapter {N}`）。正文只吃语感与连续性（好句与复盘留 `--stage revise`），自动带出场近况、伏笔、原文例段与精简避坑；**动笔前必读 1–2 段原文例段**校准语感。
+3. **写正文**：整章一次写完即停。已部署 `narrative-writer` 时按子代理派发手册派发；主会话自写时同步列新增物申报表（无写 `0`）。
 4. **写后检测**：跑 `storyctl.js chapter check --project {书目录} --chapter {N} --fix-punctuation --plain`（内置 `check-ai-patterns.js` 与 `check-degeneration.js`）。
    - 硬阻断项（退化/复读/截断/工程词）与 S1/S2 冲突必须清零；`review_required` 逐条看原文，真属 AI 腔则改，确属网文卖点/剧情需要保留则提交时附 `--ack <rule-id>:<理由>`。作者明确要求本章跳过检查时，可在标题行下加 `<!-- 去味:跳过 -->`。
    - **字数带外**：欠字不硬凑，按下方字数选项请作者定；超字净删一次（只删废话不加剧情），仍超请作者选（不到目标一半需作者坚持才加 `--force`）。
-5. **一致性与提交**：申报表非 `0` 时按子代理派发手册调 `consistency-checker`（或主会话自核），按 SKILL.md「新增物三级」分流登记/修复/先问作者（「本章没写成的」中细纲没给的追加进 `.story/排纲笔记/`「写纲时补的」，先问作者的暂停提交问作者）。确认无阻塞后跑 `tracking_commit.js draft --project {书目录} --chapter {N}` 填 `delta` 与变化角色快照，再跑 `storyctl.js chapter commit --project {书目录} --chapter {N} --input {工作目录}/tracking.json`（报错读主会话追踪协议），返回 `tracking_committed: true` 即完成。
+5. **一致性与提交**：申报表非 `0` 时按子代理派发手册调 `consistency-checker`（或主会话自核），按 SKILL.md「新增物三级」分流登记/修复/先问作者（「本章没写成的」中细纲没给的追加进 `.story/排纲笔记/`「写纲时补的」，先问作者的暂停提交问作者）。无阻塞再跑 `tracking_commit.js draft --project {书目录} --chapter {N}` 填 `delta` 与变化角色快照，再跑 `storyctl.js chapter commit --project {书目录} --chapter {N} --input {工作目录}/tracking.json`（报错读主会话追踪协议），返回 `tracking_committed: true` 即完成。
 
 ### 向作者汇报（白话，不带代码块围栏）
 
