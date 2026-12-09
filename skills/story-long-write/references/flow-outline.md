@@ -9,7 +9,7 @@
 1. **只取本段卷纲**：跑 `{skill 根}` 脚本目录 `outline_view.js --unit {单元编号} {卷纲路径}`（先 `--toc`），不整读卷纲；按需定点读 `设定/` 与 `追踪/上下文.md`。
 2. **派发或自排**：已部署 `story-architect` 时跑 `build_architect_brief.js --project {书目录} --task outline --chapters {A-B}`（单批 ≤10 章，有对标自动带入开篇与剧情段参考并核对是否合拍）；无子代理有对标先跑 `recall_long_benchmark.js --stage outline --project {书目录} --chapters {A-B}`，先给提案确认再写进文件。
 3. **收回验收**：每章写入后跑 `check-outline-contract.js --json --project {书目录} --chapter {N}`。exit 1（硬缺项）补齐重验 ≤2 轮；`soft_warnings` 按需修。
-4. **中途补纲/扩纲**：只补点名范围，**已写正文细纲锁定不改**。新剧情段按 `flow-opening-plan.md` 往卷尾追加新卡，规划事件不进 `追踪/`。
+4. **中途补纲/扩纲**：只补点名范围，**已写正文细纲锁定不改**（作者要重写除外）。新剧情段按 `flow-opening-plan.md` 往卷尾追加新卡，规划事件不进 `追踪/`。
 5. **向作者汇报**（开书/大纲/卷纲/细纲通用；只用故事话）：
 
 <!-- author-report -->

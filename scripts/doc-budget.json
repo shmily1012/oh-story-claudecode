@@ -72,8 +72,8 @@
     },
     {
       "path": "skills/story-long-write/references/flow-drafting.md",
-      "budget": 4400,
-      "why": "长篇单章与日更调度、正文竖屏网感笔法（合并原 workflow-chapter/workflow-daily/writing-craft/long-format/style-combat-face/dialogue-mastery）。"
+      "budget": 4500,
+      "why": "长篇单章与日更调度、正文竖屏网感笔法（合并原 workflow-chapter/workflow-daily/writing-craft/long-format/style-combat-face/dialogue-mastery）。（2026-12-08 补「细纲改了正文没跟上」与连写时待定项的处理，+约 60 字）"
     },
     {
       "path": "skills/story-long-write/references/flow-revision.md",
@@ -82,8 +82,13 @@
     },
     {
       "path": "skills/story-long-write/references/flow-trial.md",
-      "budget": 750,
+      "budget": 700,
       "why": "作者想先看味道时的试写与转正（只在该时刻读，不进每章热路径）。"
+    },
+    {
+      "path": "skills/story-long-write/references/flow-overhaul.md",
+      "budget": 1000,
+      "why": "改核心设定或从某章起全部重写时的步骤（只在该时刻读）。"
     },
     {
       "path": "skills/story-long-write/references/benchmark-recall.md",
@@ -980,7 +985,7 @@
           "files": [
             "skills/story-long-write/references/benchmark-recall.md"
           ],
-          "budget": 17000
+          "budget": 17100
         },
         {
           "label": "派子代理",
@@ -991,7 +996,7 @@
         }
       ],
       "stacking": {
-        "budget": 19250,
+        "budget": 19400,
         "slots": [
           [
             "有对标"
@@ -1063,7 +1068,7 @@
         }
       ],
       "stacking": {
-        "budget": 23500,
+        "budget": 23700,
         "slots": [
           [
             "对标召回"
@@ -1119,6 +1124,48 @@
         ]
       },
       "why": "2026-11-22 流程化重构：大修走 flow-revision + 正文笔法节 + 流派包。"
+    },
+    {
+      "label": "长篇推翻重来（主会话）",
+      "files": [
+        "skills/story-long-write/SKILL.md",
+        "skills/story-long-write/references/flow-overhaul.md",
+        "skills/story-long-write/references/flow-opening-plan.md",
+        "skills/story-long-write/references/genre-styles/悬疑灵异.md"
+      ],
+      "branches": [
+        {
+          "label": "列清单、改设定、退追踪",
+          "files": [],
+          "budget": 17200
+        },
+        {
+          "label": "接着重出细纲",
+          "files": [
+            "skills/story-long-write/references/flow-outline.md"
+          ],
+          "budget": 21600
+        },
+        {
+          "label": "从第1章重写要重新初始化",
+          "files": [
+            "skills/story-long-write/references/tracking-protocol.md"
+          ],
+          "budget": 21300
+        }
+      ],
+      "stacking": {
+        "budget": 25700,
+        "slots": [
+          [
+            "接着重出细纲"
+          ],
+          [
+            "从第1章重写要重新初始化"
+          ]
+        ]
+      },
+      "why": "2026-12-08：推翻已写剧情时按步骤叠加读规划手册；写正文另起单章路径。"
     },
     {
       "label": "长篇开书·定设定（story-architect 任务包）",
