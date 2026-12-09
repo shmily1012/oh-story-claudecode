@@ -1861,6 +1861,7 @@ class TrackingCommitTests(unittest.TestCase):
             self.assertEqual([(item["type"], item["through"]) for item in warnings], [("rewind_interrupted", 3)])
             self.assertEqual(Path(warnings[0]["backup"]).resolve(), Path(complete).resolve())
             self.assertIn("--input", warnings[0]["prompt"])
+        self.assertIn("没做完", self.run_tool("commit", transaction(7), expect=2).stderr)
         # 后面几章的记录已删，重新生成草稿会把后来的人物当成第3章末的：拒绝，并指向完整备份
         draft_before = read_text(self.project / ".story/work/rewind.json")
         for extra in (["--through", "3"], ["--through", "3", "--force"]):

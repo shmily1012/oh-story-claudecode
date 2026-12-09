@@ -87,7 +87,7 @@
     },
     {
       "path": "skills/story-long-write/references/flow-overhaul.md",
-      "budget": 1050,
+      "budget": 1100,
       "why": "改核心设定或从某章起全部重写时的步骤（只在该时刻读）。"
     },
     {
@@ -1142,25 +1142,25 @@
         {
           "label": "列清单、改设定、退追踪",
           "files": [],
-          "budget": 17350
+          "budget": 17400
         },
         {
           "label": "接着重出细纲",
           "files": [
             "skills/story-long-write/references/flow-outline.md"
           ],
-          "budget": 21750
+          "budget": 21800
         },
         {
           "label": "从第1章重写要重新初始化",
           "files": [
             "skills/story-long-write/references/tracking-protocol.md"
           ],
-          "budget": 21450
+          "budget": 21500
         }
       ],
       "stacking": {
-        "budget": 25850,
+        "budget": 25900,
         "slots": [
           [
             "接着重出细纲"

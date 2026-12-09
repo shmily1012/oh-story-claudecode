@@ -1929,6 +1929,11 @@ function applyTransactionLocked(project, document, { allowGap = false, warningsO
   const tracking = trackingRoot(project);
   requireNoRetiredTrackingPaths(tracking);
   const state = loadState(project);
+  const unfinished = interruptedRewind(tracking, state);
+  requireCondition(
+    unfinished === null,
+    `上次 rewind 退到第${unfinished}章末没做完，现在登记会写进半套追踪；先跑 check，按提示接着退或换回备份`
+  );
   const softWarnings = [];
   const transaction = normalizeTransaction(project, state, document, { allowGap, warningsOut: softWarnings });
   const nextState = mergeTransaction(state, transaction);
