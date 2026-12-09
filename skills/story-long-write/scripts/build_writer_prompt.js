@@ -45,6 +45,7 @@ const {
   cleanBulletLines,
   scoreOverlap,
   nameMatcher,
+  joinWithinCap,
 } = require('./long_write_utils.js');
 const tracking = require('./tracking_commit.js');
 
@@ -1804,7 +1805,7 @@ function recallEntityStateContext(project, chapter, outlineText, unitBlock) {
     listField(snap.relationships, '当前关系', 3);
     listField(snap.knowledge, '已知信息', 3);
     listField(snap.open_threads, '未结事项', 2);
-    charLines.push(`- ${name}${tag}：${trimCap(bits.join('｜'), 280)}`);
+    charLines.push(`- ${name}${tag}：${joinWithinCap(bits, 280)}`);
     stats.characters += 1;
   }
   if (charLines.length) {

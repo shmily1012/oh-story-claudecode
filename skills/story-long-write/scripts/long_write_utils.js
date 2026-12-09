@@ -247,29 +247,60 @@ function countOccurrences(text, needle) {
 }
 
 /**
- * 带间隔号的人名（「罗兰·贝尔」），细纲和伏笔里常只写前半截。返回 (text, name) => 出现次数：
- * 简称不重名时按简称数（全名里含简称，不重复计），否则只认全名。
+ * 带间隔号的人名（「罗兰·贝尔」），细纲和伏笔里常只写其中一截，有的书叫名、有的书叫姓。返回 (text, name) => 出现次数：
+ * 全名算一次；每一截至少 2 字且不与别人的任何一截重名时也算，否则只认全名。
  */
 function nameMatcher(names) {
-  const plain = (name) => name.replace(/[・•]/g, '·');
-  const heads = new Map(names.map((name) => [name, plain(name).split('·')[0].trim()]));
+  const plain = (text) => String(text || '').replace(/[・•]/g, '·');
+  const parts = (name) => plain(name).split('·').map((part) => part.trim()).filter(Boolean);
   const keys = new Map();
   for (const name of names) {
-    const head = heads.get(name);
-    const usable =
-      plain(name).includes('·') &&
-      Array.from(head).length >= 2 &&
-      names.every((other) => plain(other) === plain(name) || heads.get(other) !== head);
-    keys.set(name, usable ? head : name);
+    const full = plain(name);
+    const aliases = full.includes('·')
+      ? parts(name).filter(
+          (part) =>
+            Array.from(part).length >= 2 &&
+            names.every((other) => plain(other) === full || !parts(other).includes(part))
+        )
+      : [];
+    keys.set(name, [full, ...new Set(aliases)]);
   }
+  const all = new Set([...keys.values()].flat());
   return (text, name) => {
-    const key = keys.get(name) || name;
-    if (key === name) return countOccurrences(text, name);
-    // 「罗兰德」里的「罗兰」不算：先抹掉含有这个简称的其他人名
-    const longer = [...keys.values()].filter((other) => other !== key && other.includes(key));
-    longer.sort((a, b) => b.length - a.length);
-    return countOccurrences(longer.reduce((rest, other) => rest.split(other).join('\n'), String(text || '')), key);
+    let rest = plain(text);
+    let count = 0;
+    for (const key of keys.get(name) || [plain(name)]) {
+      // 「罗兰德」里的「罗兰」不算：先抹掉含有这一截的其他人名
+      const longer = [...all].filter((other) => other !== key && other.includes(key));
+      longer.sort((a, b) => b.length - a.length);
+      const masked = longer.reduce((body, other) => body.split(other).join('\n'), rest);
+      count += countOccurrences(masked, key);
+      rest = rest.split(key).join('\n');
+    }
+    return count;
   };
+}
+
+/** 按「字段｜字段」拼近况，超长时按整条舍去，不把「无名信……」截成「无……」。 */
+function joinWithinCap(bits, maxChars) {
+  const size = (text) => Array.from(text).length;
+  let line = '';
+  for (const bit of bits) {
+    const next = line ? `${line}｜${bit}` : bit;
+    if (size(next) <= maxChars) {
+      line = next;
+      continue;
+    }
+    if (!line) return trimCap(bit, maxChars);
+    const items = bit.split('；');
+    while (items.length > 1) {
+      items.pop();
+      const shorter = `${line}｜${items.join('；')}`;
+      if (size(shorter) <= maxChars) return `${shorter}……`;
+    }
+    return `${line}……`;
+  }
+  return line;
 }
 
 function formatTableCompact(text, maxRows = 6, maxRowChars = 130) {
@@ -318,5 +349,6 @@ module.exports = {
   cleanBulletLines,
   scoreOverlap,
   nameMatcher,
+  joinWithinCap,
   formatTableCompact,
 };

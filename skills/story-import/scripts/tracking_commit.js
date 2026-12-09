@@ -12,6 +12,7 @@
 const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
+const { isDeepStrictEqual } = require('node:util');
 const { performance } = require('node:perf_hooks');
 
 const wordcountCore = require('./wordcount_core.js');
@@ -2310,7 +2311,11 @@ function foreshadowNumbering(project, state, chapter) {
   };
 }
 
-function entryShapes(chapter, nextForeshadowId) {
+function nextTimelineId(state) {
+  return `E${padChapter(Math.max(0, ...Object.keys(state.timeline).map((id) => Number(id.slice(1)))) + 1)}`;
+}
+
+function entryShapes(chapter, nextForeshadowId, nextEventId) {
   const snapshotShape = {};
   for (const k of SNAPSHOT_TEXT_FIELDS) snapshotShape[k] = '一句话';
   for (const k of SNAPSHOT_LIST_FIELDS) snapshotShape[k] = ['一条一句'];
@@ -2327,7 +2332,7 @@ function entryShapes(chapter, nextForeshadowId) {
     },
     'delta.timeline_events[]': {
       action: 'upsert（撤掉整条写 delete，只带 id）',
-      id: 'E012',
+      id: nextEventId,
       story_time: '故事内时间',
       objective_fact: '客观发生了什么',
       reader_knowledge: '读者此刻知道/以为什么',
@@ -2690,6 +2695,22 @@ function rewindLocked(project, through, document, { warningsOut = null } = {}) {
     softWarnings,
     `rewind 草稿没填完：照 needs_review 补上第${through}章末的值`
   );
+  // 人物近况没有历史版本，只能人工改回；一字未改多半是漏了，旧剧情会跟着进下一章任务。
+  const untouched = rewindDraft(project, state, through)
+    .needsReview.filter(({ item }) => item.startsWith('character_snapshots.'))
+    .map(({ item }) => item.slice('character_snapshots.'.length))
+    .filter(
+      (name) =>
+        state.characters[name] &&
+        rewound.characters[name] &&
+        isDeepStrictEqual(rewound.characters[name], state.characters[name])
+    );
+  if (untouched.length) {
+    softWarnings.push(
+      `${untouched.join('、')} 的近况和退回前一字不差，还是第${state.last_committed_chapter}章末的；` +
+        `不对就在下一章登记时改成新剧情的值，或先用备份恢复再重退`
+    );
+  }
   const leftover = proseAfter(project, through);
   requireCondition(
     leftover.length === 0,
@@ -3186,9 +3207,10 @@ function main(argv = process.argv.slice(2)) {
           fill;
       }
       const numbering = foreshadowNumbering(project, state, args.chapter);
+      const nextEventId = nextTimelineId(state);
       fill +=
         `新伏笔的编号：本章埋的是 planned_foreshadow 里那条，就用它的编号（它带 tracked_summary 且说的是另一件事，说明编号已被占用，改用新编号）；` +
-        `其余从 ${numbering.nextId} 起往后编。`;
+        `其余从 ${numbering.nextId} 起往后编。新时间线事件从 ${nextEventId} 起编；沿用旧编号会覆盖那一条。`;
       const payload = {
         draft: out,
         mode: document.mode,
@@ -3197,7 +3219,8 @@ function main(argv = process.argv.slice(2)) {
         limits_chars: DRAFT_LIMITS,
         next_foreshadow_id: numbering.nextId,
         planned_foreshadow: numbering.planned,
-        shapes: entryShapes(args.chapter, numbering.nextId),
+        next_timeline_id: nextEventId,
+        shapes: entryShapes(args.chapter, numbering.nextId, nextEventId),
         current_snapshots: snapshots,
         snapshot_files: snapshotFiles,
       };

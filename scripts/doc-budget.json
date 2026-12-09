@@ -82,7 +82,7 @@
     },
     {
       "path": "skills/story-long-write/references/flow-trial.md",
-      "budget": 700,
+      "budget": 800,
       "why": "作者想先看味道时的试写与转正（只在该时刻读，不进每章热路径）。"
     },
     {
@@ -1020,14 +1020,14 @@
         {
           "label": "常规",
           "files": [],
-          "budget": 14000
+          "budget": 14100
         },
         {
           "label": "转正初始化追踪",
           "files": [
             "skills/story-long-write/references/tracking-protocol.md"
           ],
-          "budget": 18100
+          "budget": 18200
         }
       ],
       "why": "2026-12-08：试写不补卷纲细纲、不建追踪；转正时才读追踪协议。"
@@ -1137,25 +1137,25 @@
         {
           "label": "列清单、改设定、退追踪",
           "files": [],
-          "budget": 17200
+          "budget": 17350
         },
         {
           "label": "接着重出细纲",
           "files": [
             "skills/story-long-write/references/flow-outline.md"
           ],
-          "budget": 21600
+          "budget": 21750
         },
         {
           "label": "从第1章重写要重新初始化",
           "files": [
             "skills/story-long-write/references/tracking-protocol.md"
           ],
-          "budget": 21300
+          "budget": 21450
         }
       ],
       "stacking": {
-        "budget": 25700,
+        "budget": 25850,
         "slots": [
           [
             "接着重出细纲"

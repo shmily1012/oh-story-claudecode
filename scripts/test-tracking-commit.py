@@ -250,6 +250,13 @@ class TrackingCommitTests(unittest.TestCase):
         self.assertEqual(len(self.read_state()["characters"]["江晨"]["relationships"]), 12)
         self.run_tool("check")
 
+    def test_draft_numbers_timeline_events_after_the_existing_ones(self) -> None:
+        self.init()
+        self.run_tool("commit", transaction(1, character=True, timeline=True))
+        draft = json.loads(self.run_tool("draft", extra=["--chapter", "2"]).stdout)
+        self.assertEqual(draft["next_timeline_id"], "E011")
+        self.assertEqual(draft["shapes"]["delta.timeline_events[]"]["id"], "E011")
+
     def test_partial_snapshot_keeps_unwritten_fields_of_an_existing_character(self) -> None:
         self.init()
         self.run_tool("commit", transaction(1, character=True))
@@ -1574,6 +1581,15 @@ class TrackingCommitTests(unittest.TestCase):
         document["character_snapshots"]["罗兰"]["state"] = "开始起疑"
         return document
 
+    def test_rewind_warns_when_a_later_snapshot_was_left_as_is(self) -> None:
+        self.rewind_book()
+        document = self.filled_rewind()
+        document["character_snapshots"]["罗兰"] = self.read_state()["characters"]["罗兰"]
+        self.move_prose_after(3)
+        payload = json.loads(self.run_tool("rewind", document, extra=["--through", "3"]).stdout)
+        self.assertIn("罗兰 的近况和退回前一字不差", "\n".join(payload["warnings"]))
+        self.assertTrue(Path(payload["backup"]).is_dir())
+
     def move_prose_after(self, through: int) -> None:
         for path in list((self.project / "正文").iterdir()):
             if int(path.name[1:4]) > through:
@@ -1626,6 +1642,7 @@ class TrackingCommitTests(unittest.TestCase):
 
         self.assertEqual((payload["last_committed_chapter"], payload["state_revision"]), (3, 7))
         self.assertEqual(payload["removed_characters"], ["白鸦"])
+        self.assertNotIn("一字不差", "\n".join(payload["warnings"]))
         self.assertEqual(Path(payload["backup"]).name, "追踪_第6章_修订6")
         self.assertEqual(snapshot_tree(Path(payload["backup"]), posix=True), before)
         after = snapshot_tree(self.project / "追踪", posix=True)

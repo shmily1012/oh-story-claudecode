@@ -1253,6 +1253,13 @@ class PipelineTests(unittest.TestCase):
         self.assertNotIn('甲状态', namesake)
         self.assertNotIn('甲状态', entity({'罗兰·贝尔': person('甲状态'), '罗兰德': person('丁状态')}, outline='罗兰德上塔'))
         self.assertNotIn('甲状态', entity({'罗·贝尔': person('甲状态')}, outline='罗上塔'))
+        # 有的书一直叫后半截；同姓两人只认全名
+        self.assertIn('甲状态', entity({'罗兰·贝尔': person('甲状态')}, outline='贝尔推门进来'))
+        kin = {'罗兰·贝尔': person('甲状态'), '艾丝·贝尔': person('乙状态')}
+        self.assertNotRegex(entity(kin, outline='贝尔推门进来'), '甲状态|乙状态')
+        # 超长近况按整条舍去，不截成半个词
+        long = {**person('甲状态'), 'knowledge': ['账' * 90, '塔' * 90], 'open_threads': ['信' * 80, '无名信是谁寄的']}
+        self.assertNotIn('无……', entity({'罗兰·贝尔': long}))
 
     def test_builder_warns_first_when_the_previous_chapter_is_still_the_old_plot(self):
         init = Path(self.tmp.name) / 'init.json'
