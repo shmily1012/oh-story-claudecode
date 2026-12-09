@@ -22,7 +22,7 @@ Prompt：
 交付后只回：写了哪些文件、核心要点、要作者定的事（无写「无」）。
 ```
 
-收回后主会话验收：设定与卷纲把四轮讨论或段落骨架外新冒出来的东西交作者逐项确认；卷纲跑 `outline_view.js --check --strict {卷纲路径}`（追加段去掉 `--strict`）并核对 `题材框架` 已补齐；细纲每章跑 `check-outline-contract.js`（硬失败退回同 agent 最多修一次）。用白话故事话向作者汇报。
+收回后主会话验收：设定与卷纲把讨论或段落骨架外新冒出来的东西交作者逐项确认；卷纲跑 `outline_view.js --check --strict {卷纲路径}`（追加段去掉 `--strict`）并核对 `题材框架` 已补齐；细纲每章跑 `check-outline-contract.js`（硬失败退回同 agent 最多修一次）。用白话故事话向作者汇报。
 
 ## 2. narrative-writer：写一章
 

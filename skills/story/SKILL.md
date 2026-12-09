@@ -13,7 +13,7 @@ metadata: {"openclaw":{"source":"https://github.com/zenstory-ai/oh-story-claudec
 
 | 用户意图 | 关键词示例 | 路由到 |
 |---|---|---|
-| 长篇规划/写作 | 讨论长篇结构、规划剧情、开书、写大纲、补细纲、长篇、连载 | `/story-long-write` |
+| 长篇规划/写作 | 讨论长篇结构、规划剧情、开书、先试写一章、写大纲、补细纲、长篇、连载 | `/story-long-write` |
 | 发布准备 | 发布资料、建书表单、平台书名简介标签、建书资料、上架准备 | `/story-publish` |
 | 写短篇 | 短篇、盐言、七猫短篇、点众、一万字 | `/story-short-write` |
 | 长篇拆文 | 拆文、分析这本书、黄金三章 | `/story-long-analyze` |

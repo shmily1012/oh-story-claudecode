@@ -785,8 +785,9 @@ class PipelineTests(unittest.TestCase):
         self.assertIn('不自行落档', world_text)
         self.assertIn('标「（作者定）」', world_text)
         self.assertIn('没标的项列候选', world_text)
+        self.assertIn('标「（待定）」的是作者故意留着', world_text)
         vol_text = Path(vol_with_pack['brief']).read_text(encoding='utf-8')
-        self.assertIn('.story/work/卷纲骨架/第1卷.md', vol_text)
+        self.assertIn('`大纲/第1卷_讨论稿.md`', vol_text)
         self.assertIn('伏笔表照写', vol_text)
         self.assertIn('不改段数、章节区间与大高潮位置', vol_text)
         # 定设定多一份全书梗概：任务包点名要写它，模板随包，结局一节写明可空。

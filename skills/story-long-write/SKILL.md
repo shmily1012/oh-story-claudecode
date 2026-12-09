@@ -1,7 +1,7 @@
 ---
 name: story-long-write
 version: 2.0.0
-description: "长篇网文规划与写作。支持只讨论结构、只写大纲或指定细纲，明确要求正文后再写章节。触发方式：/story-long-write、/写长篇、「帮我开书」「定设定」「出卷纲」「规划剧情」「写大纲」「补细纲」「日更」「续写」「继续写」「修改第X章」「回炉」「重写第X章」。"
+description: "长篇网文规划与写作。支持只讨论结构、只写大纲或指定细纲，明确要求正文后再写章节。触发方式：/story-long-write、/写长篇、「帮我开书」「定设定」「出卷纲」「规划剧情」「写大纲」「补细纲」「日更」「续写」「继续写」「试写一章」「修改第X章」「回炉」「重写第X章」。"
 metadata: {"openclaw":{"source":"https://github.com/zenstory-ai/oh-story-claudecode"}}
 ---
 # story-long-write：长篇网文写作
@@ -16,6 +16,7 @@ metadata: {"openclaw":{"source":"https://github.com/zenstory-ai/oh-story-claudec
 |---|---|---|
 | 立项、定设定、出卷纲 | `references/flow-opening-plan.md` + 命中 1 份流派包 | 有对标：`references/benchmark-recall.md`；子代理：`references/agent-calls.md` |
 | 出细纲、补纲 | `references/flow-outline.md` + 命中流派包 | 有对标：`references/benchmark-recall.md`；子代理：`references/agent-calls.md` |
+| 先试写看味道 | `references/flow-trial.md` + `references/flow-drafting.md`「正文笔法与竖屏网感」+ 流派包 | 转正时：`references/tracking-protocol.md` |
 | 写一章、日更 | `references/flow-drafting.md` + 命中流派包 | 降档不成立或取对标切片：`references/benchmark-recall.md`；子代理：`references/agent-calls.md`；首章初始化/追踪报错：`references/tracking-protocol.md` |
 | 大修、回炉 | `references/flow-revision.md` + `references/flow-drafting.md`「正文笔法与竖屏网感」+ 流派包 | 子代理：`references/agent-calls.md`；追踪报错：`references/tracking-protocol.md` |
 | 管理作者习惯 | `references/author-memory.md`（完成即停，不建书不写正文） | — |
@@ -50,13 +51,14 @@ metadata: {"openclaw":{"source":"https://github.com/zenstory-ai/oh-story-claudec
 | **细纲规划** | "出细纲/补纲/扩纲/写或修改第N章细纲" | 走 `flow-outline.md`；只补/改点名范围，不写正文 |
 | **开书** | "帮我开书"（未限层级） | 定方向 → 定设定 → 出卷纲 → 前 10 章细纲，**最远停在细纲交付，不自动写正文** |
 | **定设定** | "定设定"，或有题材定位缺角色关系 | 走 `flow-opening-plan.md` 定设定后停 |
+| **试写** | "先试写一章看看" | 走 `flow-trial.md`，样稿放 `试写/`；不补卷纲细纲，不建追踪 |
 | **写指定章** | "写第 N 章" / "写第1章" / "开书并写首章" | 走 `flow-drafting.md` 只写点名章后停；缺前置只补必要设定、卷纲和点名章细纲 |
 | **日更续写** | "日更"/"续写"/"继续写" **且**已有正文与追踪 | 走 `flow-drafting.md` 日更批（默认 2–3 章，单轮 ≤3 章） |
 | **大修** | "修改第X章" / "回炉" / "重写第X章" | 走 `flow-revision.md`；只改细纲不进此流程 |
 
 - **对象优先与续接**："写/改第N章细纲"属规划不写正文；"继续/按这个来"不扩范围，完成即停；"继续写/接着写"指正文——下章有细纲就写，上轮在规划就问「要接着写第N章正文吗？」（默认是）。规划模式不写追踪、不调写手。
-- **裸调用停靠点**：无明确意图调用 `/story-long-write` 只诊断项目给白话选项，**不得自动进入正文写作，也不得把已有项目默认为日更 3 章**：空项目 →「讨论结构 / 写大纲 / 帮我开书」；有纲无正文 →「补细纲 / 写第1章」；有正文+追踪 → 报进度并列「规划下一卷 / 日更2章 / 修改第X章」。
-- **匹配优先级**：规划按 结构讨论 → 细纲规划 → 大纲规划 → 开书；正文按 大修 → 写指定章 → 日更续写。
+- **裸调用停靠点**：无明确意图调用 `/story-long-write` 只诊断项目给白话选项，**不得自动进入正文写作，也不得把已有项目默认为日更 3 章**：空项目 →「讨论结构 / 帮我开书 / 先试写一章」；有纲无正文 →「补细纲 / 写第1章」；有正文+追踪 → 报进度并列「规划下一卷 / 日更2章 / 修改第X章」。
+- **匹配优先级**：规划按 结构讨论 → 细纲规划 → 大纲规划 → 开书；正文按 试写 → 大修 → 写指定章 → 日更续写。
 
 ### 面向作者的汇报
 

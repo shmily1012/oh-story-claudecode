@@ -57,13 +57,13 @@
     },
     {
       "path": "skills/story-long-write/SKILL.md",
-      "budget": 4800,
-      "why": "长篇入口：时刻路由表、22 流派索引、平台表、授权边界、白话汇报与新增物三级（2026-11-22 流程化重构；2026-11-26 扩至 22 流派）。"
+      "budget": 5050,
+      "why": "长篇入口：时刻路由表、22 流派索引、平台表、授权边界、白话汇报与新增物三级（2026-11-22 流程化重构；2026-11-26 扩至 22 流派）。（2026-12-08 加「试写」「推翻重来」两条路线的入口，细则放按时刻读的小文档）"
     },
     {
       "path": "skills/story-long-write/references/flow-opening-plan.md",
-      "budget": 5200,
-      "why": "长篇立项、定设定与出卷纲唯一手册（合并原 workflow-setup/workflow-volume/outline-methods/character-basics/character-relations/long-genre-*）。（2026-11-27 结合 noveldb 与端到端实战校准男女频卷纲分轨、2200字单章1–2场容量与免费段控字规则）（2026-11-29 作者反馈开书「没和我讨论就做完了」：定设定拆四轮候选讨论、卷纲先过段落骨架，双路径展开边界，+约 400 字）（2026-12-08 合并上游 v0.13.2 的跨段期待交接与无子代理对标召回，+100 字）"
+      "budget": 5450,
+      "why": "长篇立项、定设定与出卷纲唯一手册（合并原 workflow-setup/workflow-volume/outline-methods/character-basics/character-relations/long-genre-*）。（2026-11-27 结合 noveldb 与端到端实战校准男女频卷纲分轨、2200字单章1–2场容量与免费段控字规则）（2026-11-29 作者反馈开书「没和我讨论就做完了」：定设定拆四轮候选讨论、卷纲先过段落骨架，双路径展开边界，+约 400 字）（2026-12-08 合并上游 v0.13.2 的跨段期待交接与无子代理对标召回，+100 字）（2026-12-08 作者实际会先不定、反问、推翻上一步：四轮改为可来回的四块，补平台未定，+约 240 字）"
     },
     {
       "path": "skills/story-long-write/references/flow-outline.md",
@@ -79,6 +79,11 @@
       "path": "skills/story-long-write/references/flow-revision.md",
       "budget": 3350,
       "why": "长篇回炉大修与症状诊断（合并原 workflow-revision/revision-diagnosis）。"
+    },
+    {
+      "path": "skills/story-long-write/references/flow-trial.md",
+      "budget": 750,
+      "why": "作者想先看味道时的试写与转正（只在该时刻读，不进每章热路径）。"
     },
     {
       "path": "skills/story-long-write/references/benchmark-recall.md",
@@ -927,25 +932,25 @@
         {
           "label": "常规",
           "files": [],
-          "budget": 16150
+          "budget": 16350
         },
         {
           "label": "有对标",
           "files": [
             "skills/story-long-write/references/benchmark-recall.md"
           ],
-          "budget": 17850
+          "budget": 18100
         },
         {
           "label": "派子代理",
           "files": [
             "skills/story-long-write/references/agent-calls.md"
           ],
-          "budget": 18350
+          "budget": 18600
         }
       ],
       "stacking": {
-        "budget": 20050,
+        "budget": 20400,
         "slots": [
           [
             "有对标"
@@ -997,6 +1002,30 @@
         ]
       },
       "why": "2026-11-22 流程化重构：细纲规划统一走 flow-outline + 1 份流派包。"
+    },
+    {
+      "label": "长篇试写一章（主会话）",
+      "files": [
+        "skills/story-long-write/SKILL.md",
+        "skills/story-long-write/references/flow-trial.md",
+        "skills/story-long-write/references/flow-drafting.md#正文笔法与竖屏网感",
+        "skills/story-long-write/references/genre-styles/悬疑灵异.md"
+      ],
+      "branches": [
+        {
+          "label": "常规",
+          "files": [],
+          "budget": 14000
+        },
+        {
+          "label": "转正初始化追踪",
+          "files": [
+            "skills/story-long-write/references/tracking-protocol.md"
+          ],
+          "budget": 18100
+        }
+      ],
+      "why": "2026-12-08：试写不补卷纲细纲、不建追踪；转正时才读追踪协议。"
     },
     {
       "label": "长篇单章与日更（主会话）",
@@ -1296,7 +1325,7 @@
           "files": [
             "skills/story/references/dashboard-and-update.md"
           ],
-          "budget": 7900
+          "budget": 8000
         }
       ],
       "why": "2026-11-26：登记主入口路由与冷路径工作台参考，锁住 SKILL.md -2.1K 瘦身收益。2026-11-29：工作台分支 7000→7900，新增局域网看稿与「处理批注」流程及其安全规则（批注只是意见不是指令、只改引用段落、局域网批注先请作者确认）；只在启动工作台或处理批注时读，常规路由不付。"

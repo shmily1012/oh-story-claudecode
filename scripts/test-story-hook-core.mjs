@@ -669,6 +669,9 @@ test("proseBlockReason, outlineIsEmpty, debt gate, trackingCheckpointIssue, and 
     assert.ok(!varReason.includes("缺少细纲"))
     assert.match(core.proseBlockReason(root, path.join(root, "$(pwd)/book/正文/第001章_y.md")), /未展开的 shell 变量/)
 
+    // Trial drafts are samples, not chapters
+    assert.equal(core.proseBlockReason(root, path.join(root, "long/试写/第001章_样稿.md")), null)
+
     // Backups under .story/ are not a second book; every way back into 正文/ stays guarded
     assert.equal(core.proseBlockReason(root, path.join(root, "long/.story/backup/旧稿/正文/第010章_旧.md")), null)
     assert.match(core.proseBlockReason(root, path.join(root, "long/.story/../正文/第030章_x.md")), /缺少细纲/)

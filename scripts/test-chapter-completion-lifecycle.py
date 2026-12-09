@@ -121,6 +121,18 @@ class FinalChapterFlowTests(unittest.TestCase):
         self.assertNotIn("--", fixed_text)
         self.assertFalse(self.run_chapter("check", 1, extra=["--fix-punctuation"])["punctuation_fixed"])
 
+    def test_trial_draft_becomes_chapter_one_without_a_volume_outline(self) -> None:
+        # 先试写、作者看中再转正：只补短细纲（目标写实际字数），不要求卷纲，也不为转正重写。
+        self.write_contract(1, 10000, target=10000)
+        body = self.project / "正文/第001章_测试.md"
+        trial = write_text(self.project / "试写/第001章_测试.md", read_text(body))
+        self.assertEqual(self.run_chapter("check", 1)["quality"]["status"], "pass")
+        committed = self.run_chapter("commit", 1, document=transaction(1, 0))
+        self.assertTrue(committed["tracking_committed"])
+        self.assertEqual(self.state()["last_committed_chapter"], 1)
+        self.assertEqual(read_text(trial), read_text(body))
+        self.assertFalse(list((self.project / "大纲").glob("卷纲_*.md")))
+
     def test_complete_user_flow_without_persisted_approval_state(self) -> None:
         # Checkpoint is pure: one call changes neither tracking state nor prose.
         segment = write_text(self.root / "segment.md", "# 前半段\n" + "字" * 500)
