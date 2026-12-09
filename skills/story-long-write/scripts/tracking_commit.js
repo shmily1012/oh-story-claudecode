@@ -1072,11 +1072,24 @@ function renderCommitments(commitments) {
   return [`- 下一章承诺：${commitments.join('；') || '无'}`];
 }
 
-function renderDelta(chapter, title, delta, coreNames) {
+function foreshadowLine(item) {
+  const planned = item.planned_resolution_chapter ? `第${item.planned_resolution_chapter}章` : '未定';
+  return `${item.status}｜${item.summary}｜回收${planned}`;
+}
+
+function timelineLine(item) {
+  return `${item.story_time}｜事实：${item.objective_fact}｜读者：${item.reader_knowledge}｜${item.reveal_status}`;
+}
+
+// restated：后面的章写完才登记或重登的记录，里面是截至那一章的值，不是本章当时的；rewind 靠它分辨。
+function renderDelta(chapter, title, delta, coreNames, restated = null) {
   const lines = [
     `# 第${padChapter(chapter)}章 · ${title}`,
     `- 结果：${delta.result}`,
     ...renderCommitments(delta.next_chapter_commitments),
+    ...(restated
+      ? [`- 重登：写到第${restated.through}章时${restated.changed.length ? `｜改动 ${restated.changed.join('/')}` : ''}`]
+      : []),
     '',
     '## 角色变化',
   ];
@@ -1093,8 +1106,7 @@ function renderDelta(chapter, title, delta, coreNames) {
       if (item.action === 'delete') {
         lines.push(`- ${item.id}｜删除当前登记`);
       } else {
-        const planned = item.planned_resolution_chapter ? `第${item.planned_resolution_chapter}章` : '未定';
-        lines.push(`- ${item.id}｜${item.status}｜${item.summary}｜回收${planned}`);
+        lines.push(`- ${item.id}｜${foreshadowLine(item)}`);
       }
     }
   } else {
@@ -1106,10 +1118,7 @@ function renderDelta(chapter, title, delta, coreNames) {
       if (item.action === 'delete') {
         lines.push(`- ${item.id}｜删除当前登记`);
       } else {
-        lines.push(
-          `- ${item.id}｜${item.story_time}｜事实：${item.objective_fact}｜` +
-            `读者：${item.reader_knowledge}｜${item.reveal_status}`
-        );
+        lines.push(`- ${item.id}｜${timelineLine(item)}`);
       }
     }
   } else {
@@ -1511,7 +1520,12 @@ function _normalizeTransaction(project, state, document, { allowGap = false } = 
       Object.entries(rawSnapshots).map(([name, value]) => [
         name,
         isPlainObject(value) && Object.prototype.hasOwnProperty.call(state.characters, name)
-          ? { ...state.characters[name], ...value }
+          ? {
+              ...state.characters[name],
+              ...Object.fromEntries(
+                Object.entries(value).filter(([key, item]) => item !== null || !SNAPSHOT_LIST_FIELDS.includes(key))
+              ),
+            }
           : value,
       ])
     )
@@ -1855,6 +1869,7 @@ function parseChapterRecord(filePath) {
     timeline_events: [],
     constraints: [],
     retired: [],
+    restated: null,
   };
   let section = null;
   let inCommitments = false;
@@ -1883,6 +1898,9 @@ function parseChapterRecord(filePath) {
         const value = item.slice('下一章承诺：'.length);
         inCommitments = value === '';
         record.next_chapter_commitments = value === '无' || value === '' ? [] : value.split('；');
+      } else {
+        const restated = /^重登：写到第(\d+)章时(?:｜改动 (.+))?$/.exec(item);
+        if (restated) record.restated = { through: Number(restated[1]), changed: restated[2] ? restated[2].split('/') : [] };
       }
       continue;
     }
@@ -1890,6 +1908,21 @@ function parseChapterRecord(filePath) {
     record[section].push(item);
   }
   return record;
+}
+
+// 登记较早的章时，哪些人物、伏笔、时间线的现值跟着变了。
+function changedEntries(state, nextState, transaction) {
+  const values = (row) => {
+    if (!row) return null;
+    const { updated_chapter: _updated, first_recorded_chapter: _first, ...rest } = row;
+    return rest;
+  };
+  const differs = (section, id) => !isDeepStrictEqual(values(state[section][id]), values(nextState[section][id]));
+  return [
+    ...Object.keys(transaction.snapshots).filter((name) => differs('characters', name)),
+    ...transaction.delta.foreshadow_changes.map((item) => item.id).filter((id) => differs('foreshadow', id)),
+    ...transaction.delta.timeline_events.map((item) => item.id).filter((id) => differs('timeline', id)),
+  ];
 }
 
 function applyTransactionLocked(project, document, { allowGap = false, warningsOut = null } = {}) {
@@ -1912,7 +1945,20 @@ function applyTransactionLocked(project, document, { allowGap = false, warningsO
     ...Object.keys(nextState.characters),
     ...transaction.delta.retired_characters,
   ]);
-  const deltaPayload = renderDelta(transaction.chapter, transaction.title, transaction.delta, coreNames);
+  let restated = null;
+  if (transaction.chapter < nextState.last_committed_chapter) {
+    const earlier = previousRecord && previousRecord.restated ? previousRecord.restated.changed : [];
+    restated = {
+      through: nextState.last_committed_chapter,
+      changed: [...new Set([...earlier, ...changedEntries(state, nextState, transaction)])],
+    };
+  }
+  // 当时是核心角色，后来退场了，重登时仍记核心
+  for (const line of previousRecord ? previousRecord.character_changes : []) {
+    const [name, role] = line.split('｜');
+    if (role === '核心') coreNames.add(name);
+  }
+  const deltaPayload = renderDelta(transaction.chapter, transaction.title, transaction.delta, coreNames, restated);
   const views = renderViews(nextState);
   const nextStatePayload = jsonPayload(nextState);
   if (transaction.mode === 'append' && exists(filePath)) {
@@ -1989,6 +2035,17 @@ function checkProject(project, { strict = false, warningsOut = null, driftWarnin
   const requiredDeltaStart = state.imported_through_chapter + 1;
   const skippedSet = new Set(state.skipped_chapters || []);
   const driftWarnings = driftWarningsOut || [];
+  const unfinished = interruptedRewind(tracking, state);
+  if (unfinished !== null) {
+    // 这时的缺记录、视图不一致都是没做完造成的，不逐条问作者
+    const backup = completeBackup(project, state, unfinished);
+    const message = `上次 rewind 退到第${unfinished}章末没做完，追踪现在是半套`;
+    const prompt = `${resumeHint(project, unfinished, backup)}。`;
+    if (strict) throw new TrackingError(`${message}。${prompt}`);
+    driftWarnings.push({ type: 'rewind_interrupted', through: unfinished, backup, message, prompt });
+    emit(`WARNING: ${message}。${prompt}`, { error: true });
+    return state;
+  }
   for (let chapter = requiredDeltaStart; chapter <= lastChapter; chapter += 1) {
     if (skippedSet.has(chapter)) continue;
     if (!exists(deltaPath(tracking, chapter))) {
@@ -2367,19 +2424,84 @@ function requireRewindable(project, state, through) {
   );
 }
 
+// 退回点之后的正文：move 整个都在后面；split 是跨过退回点的合章，里面还有要保留的章。
 function proseAfter(project, through) {
   const proseDir = path.join(path.resolve(String(project)), '正文');
-  if (!isDir(proseDir)) return [];
-  return fs
+  const files = { move: [], split: [] };
+  if (!isDir(proseDir)) return files;
+  const found = fs
     .readdirSync(proseDir)
     .map((name) => ({ name, match: /^第\s*(\d+)(?:\s*章?\s*[-–—~～至到]+\s*第?\s*(\d+))?\s*章.*\.(?:md|txt)$/i.exec(name) }))
     .filter(({ name, match }) => match && !name.includes('_原稿_') && Number(match[2] || match[1]) > through)
-    .sort((a, b) => Number(a.match[1]) - Number(b.match[1]))
-    .map(({ name }) => `正文/${name}`);
+    .sort((a, b) => Number(a.match[1]) - Number(b.match[1]));
+  for (const { name, match } of found) {
+    files[Number(match[1]) > through ? 'move' : 'split'].push(`正文/${name}`);
+  }
+  return files;
 }
 
-function readChapterRecords(project) {
-  const deltaDir = path.join(trackingRoot(project), '逐章记录');
+function splitProseHint(files, through) {
+  return `${files.join('、')} 是跨过第${through}章的合章，先把第${through}章及以前的拆出来留在 正文/，再移走原文件`;
+}
+
+function missingRecords(tracking, state, after) {
+  const skipped = new Set(state.skipped_chapters || []);
+  const missing = [];
+  for (let chapter = Math.max(after, state.imported_through_chapter) + 1; chapter <= state.last_committed_chapter; chapter += 1) {
+    if (!skipped.has(chapter) && !exists(deltaPath(tracking, chapter))) missing.push(chapter);
+  }
+  return missing;
+}
+
+// 派生视图先写、状态最后写：上下文.md 已是下一修订、章号却比状态小，就是 rewind 写到一半断了。返回那次要退到的章。
+function interruptedRewind(tracking, state) {
+  let text;
+  try {
+    text = fs.readFileSync(path.join(tracking, '上下文.md'), 'utf8');
+  } catch {
+    return null;
+  }
+  const revision = /^> 状态修订：(\d+)。/m.exec(text);
+  const chapter = /^- 当前章：第(\d+)章$/m.exec(text);
+  if (!revision || !chapter || Number(revision[1]) !== state.state_revision + 1) return null;
+  return Number(chapter[1]) < state.last_committed_chapter ? Number(chapter[1]) : null;
+}
+
+function backupBase(project, state) {
+  return path.join(String(project), '.story', 'backup', `追踪_第${state.last_committed_chapter}章_修订${state.state_revision}`);
+}
+
+// 中断前那份完整备份：状态与现在相同、退回点之后的逐章记录齐全、本身不是半套。
+function completeBackup(project, state, through) {
+  const base = backupBase(project, state);
+  const current = fs.readFileSync(statePath(project), 'utf8');
+  for (let n = 1; ; n += 1) {
+    const dir = n === 1 ? base : `${base}_${n}`;
+    if (!exists(dir)) return null;
+    const file = path.join(dir, '_tracking-state.json');
+    if (
+      exists(file) &&
+      fs.readFileSync(file, 'utf8') === current &&
+      missingRecords(dir, state, through).length === 0 &&
+      interruptedRewind(dir, state) === null
+    ) {
+      return dir;
+    }
+  }
+}
+
+function resumeHint(project, through, backup) {
+  const draft = path.join(String(project), '.story', 'work', 'rewind.json');
+  return (
+    `接着退：用当时改好的草稿重跑 rewind --through ${through} --input ${draft}，不要重新生成草稿；` +
+    (backup
+      ? `草稿没了或不想退了：把 追踪/ 移开，换成完整备份 ${backup} 的副本`
+      : '没找到完整备份，草稿没了就先补齐逐章记录')
+  );
+}
+
+function readChapterRecords(tracking) {
+  const deltaDir = path.join(tracking, '逐章记录');
   if (!isDir(deltaDir)) return [];
   return fs
     .readdirSync(deltaDir)
@@ -2399,7 +2521,11 @@ function recordHistory(records, through, section) {
       if (cut <= 0) continue;
       const key = line.slice(0, cut);
       if (!history.has(key)) history.set(key, { before: [], after: [] });
-      history.get(key)[chapter <= through ? 'before' : 'after'].push({ chapter, text: line.slice(cut + 1) });
+      history.get(key)[chapter <= through ? 'before' : 'after'].push({
+        chapter,
+        text: line.slice(cut + 1),
+        asOf: record.restated ? record.restated.through : null,
+      });
     }
   }
   return history;
@@ -2426,8 +2552,7 @@ function timelineAsRecorded({ text, chapter }, current, through) {
   };
 }
 
-function rewindDraft(project, state, through) {
-  const records = readChapterRecords(project);
+function rewindDraft(state, through, records) {
   const needsReview = [];
   const dropped = { characters: [], foreshadow: [], timeline_events: [] };
   const review = (item, note, later = []) => {
@@ -2439,6 +2564,13 @@ function rewindDraft(project, state, through) {
     needsReview.push(entry);
   };
   const isCore = ({ text }) => text.startsWith('核心｜');
+  // 前面的章在退回点之后重登、并改了现值的条目：值是后来的，但最近变更章看不出来
+  const restatedIn = new Map();
+  for (const { chapter, record } of records) {
+    if (chapter > through || !record.restated || record.restated.through <= through) continue;
+    for (const key of record.restated.changed) restatedIn.set(key, { chapter, through: record.restated.through });
+  }
+  const restatedNote = ({ chapter, through: later }) => `第${chapter}章是写到第${later}章时重登的，改了这条`;
 
   review(
     'context.position',
@@ -2450,22 +2582,36 @@ function rewindDraft(project, state, through) {
   const characters = {};
   const characterHistory = recordHistory(records, through, 'character_changes');
   const retiredAt = new Map();
+  const retiredLater = new Map();
   const retiredItems = [];
   for (const { chapter, record } of records) {
     for (const item of record.retired) {
       if (item.startsWith('角色状态：')) {
-        if (chapter <= through) retiredAt.set(item.slice('角色状态：'.length), chapter);
+        const name = item.slice('角色状态：'.length);
+        if (chapter <= through) retiredAt.set(name, chapter);
+        else if (!retiredLater.has(name)) retiredLater.set(name, chapter);
       } else if (chapter > through) {
         retiredItems.push({ chapter, text: item });
       }
     }
   }
-  for (const [name, { before, after }] of characterHistory) {
+  for (const name of new Set([...characterHistory.keys(), ...retiredLater.keys()])) {
+    if (state.characters[name]) continue;
+    const { before = [], after = [] } = characterHistory.get(name) || {};
     const lastCore = before.filter(isCore).pop();
-    if (!lastCore || (retiredAt.get(name) || 0) >= lastCore.chapter || state.characters[name]) continue;
+    const lastSeen = before[before.length - 1];
+    const left = retiredLater.get(name);
+    if ((!lastCore && !left) || (retiredAt.has(name) && retiredAt.get(name) >= (lastCore || lastSeen || { chapter: 0 }).chapter)) continue;
+    if (!lastSeen && after.some((item) => isCore(item) && item.chapter < left)) {
+      dropped.characters.push(name);
+      continue;
+    }
     review(
       `character_snapshots.${name}`,
-      `第${through}章末还在，后来退场、状态已删；对照正文补一份，在场就加进 active_character_names`,
+      (lastCore
+        ? `第${through}章末还在，${left ? `第${left}章` : '后来'}退场、状态已删`
+        : `第${left}章退场、状态已删，第${through}章末可能还在（前面没有能作准的记录）`) +
+        '；当时在就对照正文补一份，在场的加进 active_character_names',
       after
     );
   }
@@ -2490,10 +2636,12 @@ function rewindDraft(project, state, through) {
             : `；第${through}章及以前没有变化记录，那时还没出场就整个删掉`),
         laterCore
       );
+    } else if (restatedIn.has(name)) {
+      review(`character_snapshots.${name}`, `${restatedNote(restatedIn.get(name))}，现值可能是后来的，改回第${through}章末的`);
     }
   }
 
-  const rewindRows = (current, history, section, label, keep, restore) => {
+  const rewindRows = (current, history, section, label, keep, restore, lineOf) => {
     const rows = [];
     for (const [id, row] of Object.entries(current)) {
       if (!keep(row)) {
@@ -2501,30 +2649,68 @@ function rewindDraft(project, state, through) {
         continue;
       }
       const { updated_chapter: updated, first_recorded_chapter: _first, ...fields } = row;
-      const { before = [], after = [] } = history.get(id) || {};
-      if (updated > through) {
-        const last = before.length ? before[before.length - 1] : null;
-        const recorded = last ? restore(last, row) : null;
-        Object.assign(fields, recorded || {});
-        if (section === 'timeline_events' && fields.reveal_chapter !== null && fields.reveal_chapter > through) {
-          fields.reveal_status = '未揭示';
-          fields.reveal_chapter = null;
-        }
-        review(
-          `${section} ${id}`,
-          `第${updated}章改过；` +
-            (recorded
-              ? `已按第${last.chapter}章的记录还原，再对照一遍`
-              : `第${through}章及以前没有可还原的记录，现值可能是后来的，改回第${through}章末的情况，那时还没有就删掉`),
-          after
-        );
-      }
       rows.push(fields);
+      const { before = [], after = [] } = history.get(id) || {};
+      const revealedLater = section === 'timeline_events' && row.reveal_chapter !== null && row.reveal_chapter > through;
+      if (updated <= through && !revealedLater && !restatedIn.has(id)) continue;
+      // 只信当时的记录：重登标记晚于退回点的不信；没有标记的旧记录，和后来的值一样就分不清，也不信
+      const laterTexts = new Set([lineOf(row), ...after.map((item) => item.text)]);
+      const reliable = (item) => (item.asOf === null ? !laterTexts.has(item.text) : item.asOf <= through);
+      const ordered = before
+        .map((item) => ({ ...item, at: item.asOf === null || item.asOf > through ? item.chapter : item.asOf }))
+        .sort((a, b) => a.at - b.at || Number(a.asOf !== null) - Number(b.asOf !== null));
+      const picked = ordered.filter(reliable).pop() || null;
+      const recorded = picked ? restore(picked, row) : null;
+      const notes = [updated > through || !restatedIn.has(id) ? `第${updated}章改过` : restatedNote(restatedIn.get(id))];
+      if (recorded) {
+        Object.assign(fields, recorded);
+        notes.push(`已按第${picked.chapter}章的记录还原，再对照一遍`);
+        const doubtful = ordered.slice(ordered.indexOf(picked) + 1);
+        if (doubtful.length) {
+          notes.push(`第${doubtful.map((item) => item.chapter).join('、')}章也记过这条，但分不清是不是当时的值，那时若有变化自己补`);
+        }
+      } else {
+        notes.push(
+          before.length
+            ? `第${before.map((item) => item.chapter).join('、')}章的记录可能是后来重登的，分不清是不是当时的值，没有还原；现值可能是后来的，改回第${through}章末的情况`
+            : `第${through}章及以前没有可还原的记录，现值可能是后来的，改回第${through}章末的情况，那时还没有就删掉`
+        );
+        if (section === 'foreshadow' && fields.status !== '已埋') {
+          notes.push(`状态原是「${fields.status}」，暂填「已埋」，第${through}章末前就这样了再改回`);
+          fields.status = '已埋';
+        }
+      }
+      if (revealedLater) {
+        notes.push(`第${row.reveal_chapter}章才有的揭示，已退成未揭示`);
+        if (recorded && recorded.reveal_status !== '未揭示') {
+          notes.push(`第${picked.chapter}章记的是「${recorded.reveal_status}」，属实就改回并填揭示章`);
+        }
+        if (!recorded) {
+          notes.push(`客观事实和读者所知都要人工改：读者所知留空必填，填读者到第${through}章末知道的（现值是：${row.reader_knowledge}）`);
+          fields.reader_knowledge = '';
+        }
+        fields.reveal_status = '未揭示';
+        fields.reveal_chapter = null;
+      }
+      review(`${section} ${id}`, notes.join('；'), after);
     }
     for (const [id, { before, after }] of history) {
-      const last = before.length ? before[before.length - 1] : null;
-      if (!last || last.text === DELETED_ROW || current[id]) continue;
-      review(`${section} ${id}`, `第${through}章末还在，后来删了；要的话补回这条${label}。当时记的是：${last.text}`, after);
+      if (current[id]) continue;
+      const last = before[before.length - 1];
+      const removed = after.find((item) => item.text === DELETED_ROW);
+      if (last ? last.text === DELETED_ROW : !removed) continue;
+      if (!last && after[0] !== removed) {
+        dropped[section].push(id);
+        continue;
+      }
+      review(
+        `${section} ${id}`,
+        last
+          ? `第${through}章末还在，后来删了；要的话补回这条${label}。第${last.chapter}章记的是：${last.text}` +
+              (last.asOf !== null && last.asOf > through ? `（写到第${last.asOf}章时重登的，可能不是当时的值）` : '')
+          : `第${removed.chapter}章删了，第${through}章末可能还在（前面的记录里已经没有）；当时在就对照正文补回这条${label}`,
+        after
+      );
     }
     return rows;
   };
@@ -2534,7 +2720,8 @@ function rewindDraft(project, state, through) {
     'foreshadow',
     '伏笔',
     (row) => row.planted_chapter <= through,
-    foreshadowAsRecorded
+    foreshadowAsRecorded,
+    foreshadowLine
   );
   const timeline = rewindRows(
     state.timeline,
@@ -2542,7 +2729,8 @@ function rewindDraft(project, state, through) {
     'timeline_events',
     '时间线',
     (row) => row.first_recorded_chapter <= through,
-    (entry, row) => timelineAsRecorded(entry, row, through)
+    (entry, row) => timelineAsRecorded(entry, row, through),
+    timelineLine
   );
 
   review(
@@ -2593,7 +2781,20 @@ function writeRewindDraft(project, through, { force = false } = {}) {
   requireNoRetiredTrackingPaths(trackingRoot(project));
   const state = loadState(project);
   requireRewindable(project, state, through);
-  const { document, needsReview, dropped } = rewindDraft(project, state, through);
+  const tracking = trackingRoot(project);
+  const missing = missingRecords(tracking, state, through);
+  if (missing.length) {
+    const chapters = `第${missing.join('、')}章的逐章记录不见了，按现在的 追踪/ 生成草稿会把后面的人物和剧情当成第${through}章末的`;
+    const started = interruptedRewind(tracking, state);
+    const backup = completeBackup(project, state, through);
+    requireCondition(
+      started === null && backup === null,
+      `${chapters}；上次 rewind 可能没做完。${resumeHint(project, started === null ? through : started, backup)}`
+    );
+    throw new TrackingError(`${chapters}；先用 draft 按修订补交这几章的记录，再退`);
+  }
+  const { document, needsReview, dropped } = rewindDraft(state, through, readChapterRecords(tracking));
+  const prose = proseAfter(project, through);
   const out = path.join(String(project), '.story', 'work', 'rewind.json');
   let kept = false;
   if (exists(out) && !force) {
@@ -2611,11 +2812,13 @@ function writeRewindDraft(project, through, { force = false } = {}) {
     fill:
       (kept ? '已有这次退回的草稿，原样保留；要从头生成加 --force。' : '') +
       `追踪还没动。把草稿改成第${through}章末的情况：needs_review 逐条对照第${through}章正文和逐章记录改，dropped 是没放进草稿的后期条目，其中第${through}章前就有的自己补回；` +
-      `前${through}章后来修订过的，涉及的条目也看一遍；伏笔的计划回收章按新剧情核对。改完把 prose_to_move 列的正文移出 正文/（可放 .story/backup/），` +
+      `前${through}章后来修订过的，涉及的条目也看一遍；伏笔的计划回收章按新剧情核对。改完把 prose_to_move 列的正文移出 正文/（可放 .story/backup/）；` +
+      (prose.split.length ? `${splitProseHint(prose.split, through)}；` : '') +
       `再运行 rewind --through ${through} --input 草稿。`,
     needs_review: needsReview,
     dropped,
-    prose_to_move: proseAfter(project, through),
+    prose_to_move: prose.move,
+    prose_to_split: prose.split,
   };
 }
 
@@ -2631,16 +2834,11 @@ function copyTree(source, target) {
 }
 
 function backupTracking(project, state) {
-  const backupRoot = path.join(String(project), '.story', 'backup');
-  const base = `追踪_第${state.last_committed_chapter}章_修订${state.state_revision}`;
-  const earlier = [];
-  let name = base;
-  for (let n = 2; exists(path.join(backupRoot, name)); n += 1) {
-    earlier.push(path.join(backupRoot, name));
-    name = `${base}_${n}`;
-  }
-  const target = path.join(backupRoot, name);
-  const partial = path.join(backupRoot, `.${name}.${crypto.randomBytes(4).toString('hex')}.tmp`);
+  const base = backupBase(project, state);
+  const backupRoot = path.dirname(base);
+  let target = base;
+  for (let n = 2; exists(target); n += 1) target = `${base}_${n}`;
+  const partial = path.join(backupRoot, `.${path.basename(target)}.${crypto.randomBytes(4).toString('hex')}.tmp`);
   try {
     copyTree(trackingRoot(project), partial);
     fs.renameSync(partial, target);
@@ -2652,7 +2850,7 @@ function backupTracking(project, state) {
     }
     throw new TrackingError(`备份 追踪/ 失败，什么都没改：${err.message}`);
   }
-  return { target, earlier };
+  return target;
 }
 
 // 退回点之后各章没清掉的草稿装的是旧剧情，留在原名上会被下次 draft 合并进去。
@@ -2696,7 +2894,10 @@ function rewindLocked(project, through, document, { warningsOut = null } = {}) {
     `rewind 草稿没填完：照 needs_review 补上第${through}章末的值`
   );
   // 人物近况没有历史版本，只能人工改回；一字未改多半是漏了，旧剧情会跟着进下一章任务。
-  const untouched = rewindDraft(project, state, through)
+  // 上次中断时逐章记录可能已删掉一部分：接着做就用中断前那份完整备份，不再给半套追踪另存一份。
+  const resumedFrom = interruptedRewind(tracking, state) === null ? null : completeBackup(project, state, through);
+  const records = readChapterRecords(resumedFrom || tracking);
+  const untouched = rewindDraft(state, through, records)
     .needsReview.filter(({ item }) => item.startsWith('character_snapshots.'))
     .map(({ item }) => item.slice('character_snapshots.'.length))
     .filter(
@@ -2713,11 +2914,15 @@ function rewindLocked(project, through, document, { warningsOut = null } = {}) {
   }
   const leftover = proseAfter(project, through);
   requireCondition(
-    leftover.length === 0,
-    `正文/ 里还有第${through}章以后的正文，先移走（可放 .story/backup/）再退：${leftover.join('、')}`
+    leftover.move.length + leftover.split.length === 0,
+    [
+      ...(leftover.move.length
+        ? [`正文/ 里还有第${through}章以后的正文，先移走（可放 .story/backup/）再退：${leftover.move.join('、')}`]
+        : []),
+      ...(leftover.split.length ? [splitProseHint(leftover.split, through)] : []),
+    ].join('；')
   );
 
-  const records = readChapterRecords(project);
   const foreshadowHistory = recordHistory(records, through, 'foreshadow_changes');
   const timelineHistory = recordHistory(records, through, 'timeline_events');
   const updatedChapter = (history, id, previous) => {
@@ -2749,7 +2954,7 @@ function rewindLocked(project, through, document, { warningsOut = null } = {}) {
   const nextStatePayload = jsonPayload(nextState);
 
   // 先备份；派生视图和逐章记录先动，状态文件最后写。中断时状态仍是旧修订，check 会报不一致，同一份草稿可重跑。
-  const { target: backup, earlier } = backupTracking(project, state);
+  const backup = resumedFrom || backupTracking(project, state);
   const staleDrafts = setAsideStaleDrafts(project, state, through);
   writeViews(tracking, views);
   const deltaDir = path.join(tracking, '逐章记录');
@@ -2771,7 +2976,7 @@ function rewindLocked(project, through, document, { warningsOut = null } = {}) {
     removed_characters: Object.keys(state.characters).filter((name) => !nextState.characters[name]),
     warnings: warningsOut || [],
   };
-  if (earlier.length) payload.earlier_backups = earlier;
+  if (resumedFrom) payload.resumed = true;
   if (staleDrafts.length) payload.stale_drafts = staleDrafts;
   return payload;
 }
@@ -2822,7 +3027,9 @@ function draftTransaction(project, chapter, { state = null, allowGap = false } =
     (allowGap && chapter > st.imported_through_chapter && !exists(deltaPath(trackingRoot(project), chapter)))
       ? 'append'
       : 'revision';
-  let title = outlineChapterTitle(project, chapter);
+  const outlineTitle = outlineChapterTitle(project, chapter);
+  let title = outlineTitle;
+  let titleNote = '';
   const context = deepClone(st.context);
   const previousPosition = { story_time: context.position.story_time, scene: context.position.scene };
   let delta = {
@@ -2846,7 +3053,13 @@ function draftTransaction(project, chapter, { state = null, allowGap = false } =
     if (record !== null) {
       prefilled = true;
       ({ delta, snapshots: snapshotsPrefill, notes } = recordPrefill(st, record));
-      title = title || record.title;
+      const drift = outlineTitleDrift(project, chapter, 0, record);
+      if (drift) {
+        titleNote =
+          `chapter_title 沿用已登记的《${record.title}》，细纲现在叫《${outlineTitle}》：` +
+          '只是改了章名，或正文已按新细纲重写，才换成新章名；正文还是旧剧情就别换。';
+      }
+      title = record.title || title;
       if (chapter === last) {
         delta.next_chapter_commitments = [...st.context.next_chapter_commitments];
       }
@@ -2873,7 +3086,7 @@ function draftTransaction(project, chapter, { state = null, allowGap = false } =
       snapshots[name] = st.characters[name];
     }
   }
-  const extra = mode === 'revision' ? { notes, prefilled } : previousPosition;
+  const extra = mode === 'revision' ? { notes, prefilled, titleNote } : previousPosition;
   return { document, snapshots, extra };
 }
 
@@ -3186,6 +3399,7 @@ function main(argv = process.argv.slice(2)) {
         if (prefillNotes.length) {
           fill += `没能预填：${prefillNotes.join('；')}。`;
         }
+        fill += extra.titleNote;
       } else {
         fill =
           '只填 delta 里本章的变化；context 其余字段已是当前值，要撤下的长期约束或连贯性风险从 context 删掉并把原文放进 ' +
