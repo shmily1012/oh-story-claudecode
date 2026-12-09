@@ -2342,6 +2342,36 @@ console.log('V5_SLICE_UNIT_OK');
         self.assertFalse(d_none['found'])
         self.assertTrue(d_none['disabled'])
 
+    def test_author_named_style_benchmark_reaches_the_writer(self):
+        # 书名后多写一句说明就找不到拆文；题材不同又被隔离文风，作者指定要学的写法一句没送到。
+        self.put('对标/雾港旧事/文风.md', (
+            '# 文风\n\n## 原文锚点\n\n### 片段 A：紧绷\n> 煤气灯晃了一下，他先看见门缝里的影子。\n> “谁在那儿？”\n> 没有人回答，只有楼梯响了一声。\n'
+        ))
+        self.put('对标/雾港旧事/拆文报告.md', '# 拆文报告\n\n## 基本信息\n- 题材：西幻诡秘\n')
+        table = '\n## 对标登记\n\n| 书名 | 题材类型 | 引用强度 | 用途 |\n|---|---|---|---|\n| 雾港旧事 | 西幻诡秘 | 主 | {use} |\n'
+        marker = '煤气灯晃了一下'
+        for bench, use, borrowed in [
+            ('雾港旧事。体系原创', '借叙述口吻', True),
+            ('《雾港旧事》；写作风格作为文风对标', '借体系', True),
+            ('雾港旧事', '学体系，不学文风', False),
+            ('雾港旧事', '学设定别学文风', False),
+            ('雾港旧事', '只借体系，不借文风', False),
+            ('雾港旧事', '借鉴节奏/卖点/语感与本书差异', False),
+        ]:
+            with self.subTest(bench=bench, use=use):
+                self.set_profile('官场商战', '男频', bench, extra=table.format(use=use))
+                prompt = self.build_ok(1).split('以下不进 prompt', 1)[0]
+                (self.assertIn if borrowed else self.assertNotIn)(marker, prompt)
+
+    def test_book_style_outranks_default_craft_and_debut_shows_looks(self):
+        self.set_profile('官场商战', '男频')
+        self.put('设定/角色/潘明.md', '# 潘明\n身份：区里的副主任\n外貌举止：五十出头，矮胖，说话前先摸手表\n口风：慢条斯理\n')
+        outline = self.book / '大纲/细纲_第001章.md'
+        write_text(outline, read_text(outline) + '- 出场人物：潘明\n')
+        prompt = self.build_ok(1).split('以下不进 prompt', 1)[0]
+        self.assertIn('本书文风或主对标原文例段写得更长、更细、更慢时照它们写', prompt)
+        self.assertIn('样子：五十出头，矮胖，说话前先摸手表', prompt)
+
     def test_round5_boundary_cross_genre_partial_and_legacy(self):
         # 1) 长篇跨题材主对标：悬疑灵异主对标严禁污染都市高武异能的语感切片，但保留 EM/RH 结构与不建议模仿
         write_files(self.book, {

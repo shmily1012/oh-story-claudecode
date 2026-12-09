@@ -633,6 +633,10 @@ function matchGenreCards(project) {
 
 const CROSS_GENRE_CUE_RE = /不同题材|异题材|跨题材|不借[^，。；|\n]*文风|不读[^，。；|\n]*文风|仅借结构/;
 
+// 作者明说要学这本书的文风时，题材不同也给原文例段。登记模板的提示语「语感与本书差异」不算。
+const STYLE_BORROW_RE =
+  /(?:文风|写作风格)[^，。；|\n不别勿]{0,4}对标|(?<![不别勿])(?:借|学|参考)[^，。；|\n不别勿]{0,12}(?:文风|语感|口吻|笔法|写作风格)(?!与本书)/;
+
 function isPrimaryBenchmarkCrossGenre(project, primaryBench, matchedCards = null) {
   if (!project || !primaryBench) return { cross: false, reason: '' };
   const profileText = stripHtmlComments(readText(path.join(project, '设定', '题材定位.md'))) || '';
@@ -640,6 +644,7 @@ function isPrimaryBenchmarkCrossGenre(project, primaryBench, matchedCards = null
   if (explicitLine && CROSS_GENRE_CUE_RE.test(explicitLine[1])) {
     return { cross: true, reason: '主对标书标明跨题材/不借文风' };
   }
+  const explicitBorrow = Boolean(explicitLine && STYLE_BORROW_RE.test(explicitLine[1]));
 
   let rowGenreText = '';
   const secMatch = /^##[ \t]*对标登记[^\n]*\n([\s\S]*?)(?=^##[ \t]|$(?![\r\n]))/m.exec(profileText);
@@ -663,7 +668,7 @@ function isPrimaryBenchmarkCrossGenre(project, primaryBench, matchedCards = null
         if (CROSS_GENRE_CUE_RE.test(joined)) {
           return { cross: true, reason: '对标登记标明跨题材/不借文风' };
         }
-        if (/同题材/.test(joined)) {
+        if (explicitBorrow || /同题材/.test(joined) || STYLE_BORROW_RE.test(joined)) {
           return { cross: false, reason: '' };
         }
         if (genreCol >= 0 && cells[genreCol] && !/^\{.*\}$/.test(cells[genreCol])) {
@@ -673,6 +678,8 @@ function isPrimaryBenchmarkCrossGenre(project, primaryBench, matchedCards = null
       }
     }
   }
+
+  if (explicitBorrow) return { cross: false, reason: '' };
 
   const projCards = matchedCards || matchGenreCards(project);
   const fallbackBase = path.basename(FALLBACK_CARD);
@@ -734,7 +741,7 @@ function benchmarkNameCandidates(raw) {
   const candidates = [];
   if (full) candidates.push(full);
   const splitFirst = full
-    .split(/[、,，/｜|]/)[0]
+    .split(/[、,，/｜|。；;]/)[0]
     .trim()
     .replace(/^《+|》+$/g, '')
     .trim();
@@ -1945,10 +1952,11 @@ function recallEntityStateContext(project, chapter, outlineText, unitBlock) {
       pick(/性格底色[：:]\s*(.+)$/m) ||
       pick(/角色定位[：:]\s*(.+)$/m) ||
       pick(/性格[^：:\n]{0,6}[：:]\s*(.+)$/m);
-    const bits = [identity ? `身份：${identity}` : '', trait, voice ? `口风：${voice}` : ''].filter(Boolean);
+    const looks = cand.isDebut ? pick(/外貌[^：:\n]{0,8}[：:]\s*(.+)$/m) : '';
+    const bits = [identity ? `身份：${identity}` : '', looks ? `样子：${looks}` : '', trait, voice ? `口风：${voice}` : ''].filter(Boolean);
     if (bits.length) {
       if (cand.isDebut) {
-        debutLines.push(`- ${name}【本章首秀】：${trimCap(bits.join('｜'), 140)}`);
+        debutLines.push(`- ${name}【本章首秀】：${trimCap(bits.join('｜'), 180)}`);
       } else {
         settingLines.push(`- 角色卡「${name}」：${trimCap(bits.join('｜'), 110)}`);
       }
@@ -2632,9 +2640,10 @@ function build(project, chapter, report, options = {}) {
   parts.push(
     `——— 作者偏好（作者记下的写作习惯，低优先级倾向，不逐条追求命中）———\n${memoryBlock}`,
     '——— 写作硬底线 ———\n' +
+      '（1–3 条是默认写法：作者本轮要求、本书文风或主对标原文例段写得更长、更细、更慢时照它们写；4–5 条照做。）\n' +
       paraRhythmRule +
-      '2. 短对话直接交锋（可连来 3–6 轮不加旁白的短对话，忌 ≥50 字演讲长台词），少塞端杯、摸袖口、没抬头、半拍等套动作。\n' +
-      '3. 只留改局的关键道具和证物与 1–2 个实数，删无用穿搭空镜；反派要按私心反咬设阻，别走过场。\n' +
+      '2. 短对话直接交锋（可连来 3–6 轮不加旁白的短对话，忌 ≥50 字演讲长台词），各人按身份和惦记的事说话，别人人抖机灵；少塞端杯、摸袖口、没抬头、半拍等套动作。\n' +
+      '3. 重要人物初见和新地方各给一两样看得见的细节，关键道具和证物写清怎么用、有什么反应，每场 1–2 个实数，不单起一段堆形容；反派要按私心反咬设阻，别走过场。\n' +
       '4. 关键重场按四拍演透（苗头→初反应→加压阻滞→掀牌与二次反应），轻松日常或过渡章豁免。\n' +
       '5. 写完必核跨章连续性与硬伤：① 时间线天数算术对得上（昨天/两天前/倒计时不撞车）；② 上章已埋或未埋的道具、账目、台词前后衔接，不凭空冒出未铺过的旧账或物件；③ 限知视角、在场人物与地域/时代/行业常识一致，拿不准的专业细节不硬编。',
     '检查分工：写手负责编排、内容覆盖和格式自检；主会话质量阶段负责语义去味及最终文件扫描，写手不重复整轮去味。',
