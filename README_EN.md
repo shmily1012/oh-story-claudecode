@@ -180,7 +180,7 @@ Running the exact same scan on the corresponding scene in chapter 21 returns **z
 
 ### Local workbench and cover generation
 
-Run `/story dashboard` (`$story dashboard` in Codex) to open the local web workbench for browsing deconstruction libraries and book directories, complete with search, Markdown preview, conflict-safe editing, reading-position restore on reload, one-click next chapter/outline navigation (including range outlines), a resizable dual-pane divider, and light/dark themes. It binds only to `127.0.0.1` and never uploads your manuscript.
+Run `/story dashboard` (`$story dashboard` in Codex) to open the local web workbench for browsing deconstruction libraries and book directories, complete with search, Markdown preview, conflict-safe editing, reading-position restore on reload, one-click next chapter/outline navigation (including range outlines), a resizable dual-pane divider, and light/dark themes. By default it binds only to `127.0.0.1` and never uploads your manuscript. To read on a phone or tablet on the same network, ask the agent to start it in LAN mode: other devices enter the passphrase printed at startup and can only read and mark passages 「同意」/「要改」 (agree / needs change); annotations are stored separately, and saying “处理批注” (handle annotations) has the agent revise accordingly.
 
 | Workbench | Cover from `/story-cover` |
 |---|---|
