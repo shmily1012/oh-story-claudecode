@@ -2123,6 +2123,47 @@ describe("Story overview parsing rules", () => {
     assert.deepEqual(overview.threads.map((thread) => thread.path).sort(), ["书/大纲/卷纲_第1卷.md", "书/大纲/卷纲_第2卷.md"]);
   });
 
+  test("a planned thread that only shares its number with a recorded one is listed separately", async () => {
+    const root = await mkdtemp(resolve(tmpdir(), "oh-story-dashboard-overview-clash-"));
+    temporaryDirectories.push(root);
+    await mkdir(resolve(root, "书", "大纲"), { recursive: true });
+    await mkdir(resolve(root, "书", "追踪"), { recursive: true });
+    await writeFile(
+      resolve(root, "书", "大纲", "卷纲_第1卷.md"),
+      [
+        "# 一卷", "", "## 本卷伏笔", "| 编号 | 伏笔 | 埋在第几章 | 预计第几章收 |", "|---|---|---|---|",
+        "| F001 | 塔底那把生锈的铁锁 | 第2章 | 第9章 |",
+        "| F002 | 镇长暗中资助走私船队 | 第30章 | 第40章 |",
+        "| F003 | 钟楼的守夜人换过人 | 约第31-35章 | 待定 |",
+      ].join("\n"),
+      "utf8",
+    );
+    const row = (id, summary, planted) => ({ id, summary, planted_chapter: planted, planned_resolution_chapter: null, status: "已埋", importance: "中", updated_chapter: planted });
+    await writeFile(
+      resolve(root, "书", "追踪", "_tracking-state.json"),
+      JSON.stringify({
+        last_committed_chapter: 5,
+        foreshadow: {
+          F001: row("F001", "塔底的生锈铁锁被人撬过", 3), // 推迟一章才埋，还是同一条
+          F002: row("F002", "罗兰口袋里的半截船票", 4),
+          F003: row("F003", "厨娘左手缺一根手指", 5),
+        },
+      }),
+      "utf8",
+    );
+    const baseUrl = await startServer(root);
+    const overview = await (await fetch(`${baseUrl}/api/overview?project=${encodeURIComponent("书")}`)).json();
+    const listed = overview.threads.map((thread) => `${thread.id} ${thread.summary} ${thread.category}`).sort();
+    assert.deepEqual(listed, [
+      "F001 塔底的生锈铁锁被人撬过 open",
+      "F002 罗兰口袋里的半截船票 unscheduled",
+      "F002 镇长暗中资助走私船队 unplanted",
+      "F003 厨娘左手缺一根手指 unscheduled",
+      "F003 钟楼的守夜人换过人 unplanted",
+    ].sort());
+    assert.equal(overview.threads.find((thread) => thread.summary.startsWith("罗兰")).plannedText, "");
+  });
+
   test("oversized relation and thread tables are capped and flagged as truncated", async () => {
     const root = await mkdtemp(resolve(tmpdir(), "oh-story-dashboard-overview-huge-"));
     temporaryDirectories.push(root);

@@ -92,6 +92,9 @@ const RECOUNT_HINT =
   '修订请用 story-long-write 的 storyctl.js chapter commit（带外用 chapter accept-current-length）' +
   '提交同一份事务，它会重新计数并清理本章工作目录';
 
+const INIT_TEMPLATE_HINT = '可用 init-draft 或 init --init-example 查看最小合法初始化模板';
+const PLANNED_FORESHADOW_MAX = 8;
+
 const DRAFT_LIMITS = {
   'delta.result': 160,
   'character_changes[].change': 120,
@@ -1237,12 +1240,12 @@ function loadState(project) {
   return normalizeState(readJson(filePath));
 }
 
-function normalizeInitialDocument(document, warningsOut = null) {
+function normalizeInitialDocument(document, warningsOut = null, hint = INIT_TEMPLATE_HINT) {
   _softWarnings = [];
   let stateDoc;
   let warnings;
   try {
-    stateDoc = _normalizeInitialDocument(document);
+    stateDoc = _normalizeInitialDocument(document, hint);
   } finally {
     warnings = _softWarnings;
     _softWarnings = null;
@@ -1372,11 +1375,11 @@ function collectInitSchemaIssues(root) {
   return issues;
 }
 
-function _normalizeInitialDocument(document) {
+function _normalizeInitialDocument(document, hint) {
   const root = asMapping(document, 'init input');
   const schemaIssues = collectInitSchemaIssues(root);
   if (schemaIssues.length) {
-    throw new TrackingError(`${schemaIssues.join('；')}（可用 init-draft 或 init --init-example 查看最小合法初始化模板）`);
+    throw new TrackingError(`${schemaIssues.join('；')}（${hint}）`);
   }
   const lastChapter = asInt(root.last_chapter, 'last_chapter');
   const bookTitle = cleanText(root.book_title, 'book_title', { maxBytes: 240 });
@@ -1933,6 +1936,50 @@ function applyTransaction(project, document, options = {}) {
   return withProjectWriteLock(project, () => applyTransactionLocked(project, document, options));
 }
 
+// 细纲换了章名、已登记的正文还是旧章名：只比章名，导入章和没有细纲的章不比。
+function outlineTitleDrift(project, chapter, importedThrough, record = null) {
+  if (chapter <= importedThrough) return null;
+  const parsed = record || parseChapterRecord(deltaPath(trackingRoot(project), chapter));
+  if (!parsed || !parsed.title) return null;
+  const outline = outlineChapterTitle(project, chapter);
+  const key = (title) => title.normalize('NFC').replace(/\|/g, '｜').replace(/\s+/g, '');
+  if (!outline || key(outline) === key(parsed.title)) return null;
+  return { chapter, outline_title: outline, recorded_title: parsed.title };
+}
+
+function describeTitleDrift({ chapter, outline_title: outline, recorded_title: recorded }) {
+  return `第${chapter}章细纲现在叫《${outline}》，登记的正文是《${recorded}》`;
+}
+
+function reportTitleDrifts(drifts, driftWarnings) {
+  const groups = [];
+  for (const drift of drifts) {
+    const group = groups[groups.length - 1];
+    if (group && group[group.length - 1].chapter === drift.chapter - 1) group.push(drift);
+    else groups.push([drift]);
+  }
+  for (const group of groups) {
+    const first = group[0].chapter;
+    const last = group[group.length - 1].chapter;
+    const label = first === last ? `第${first}章` : `第${first}-${last}章`;
+    const shown = group.slice(0, 3).map(describeTitleDrift).join('；');
+    const message = `${shown}${group.length > 3 ? `；……到第${last}章共 ${group.length} 章都这样` : ''}：细纲改过、正文没跟上。`;
+    const restart =
+      first > 1
+        ? `从第${first}章起都重写，就把第${first}章及以后的正文移出 正文/，用 tracking_commit.js rewind --through ${first - 1} 退回到第${first - 1}章末`
+        : '从第1章起都重写，就备份并移走 追踪/ 和旧正文，重新 init';
+    driftWarnings.push({
+      type: 'outline_title_drift',
+      chapter: first,
+      chapters: group.map((item) => item.chapter),
+      titles: group,
+      message,
+      prompt: `请先问作者：${label}正文要不要按新细纲重写？${restart}；只重写其中几章，或只是改了章名，就按修订逐章提交，用新章名。`,
+    });
+    emit(`WARNING: ${message}${restart}。`, { error: true });
+  }
+}
+
 function checkProject(project, { strict = false, warningsOut = null, driftWarningsOut = null } = {}) {
   const tracking = trackingRoot(project);
   requireNoRetiredTrackingPaths(tracking);
@@ -1962,6 +2009,7 @@ function checkProject(project, { strict = false, warningsOut = null, driftWarnin
   for (const name of state.context.active_character_names) {
     lastSnapshotUpdateByChar.set(name, state.imported_through_chapter);
   }
+  const titleDrifts = [];
   const deltaDir = path.join(tracking, '逐章记录');
   if (isDir(deltaDir)) {
     for (const name of fs.readdirSync(deltaDir).sort()) {
@@ -1987,6 +2035,8 @@ function checkProject(project, { strict = false, warningsOut = null, driftWarnin
         );
       }
       const parsedRecord = parseChapterRecord(fullPath);
+      const titleDrift = parsedRecord && outlineTitleDrift(project, chapter, state.imported_through_chapter, parsedRecord);
+      if (titleDrift) titleDrifts.push(titleDrift);
       if (parsedRecord && parsedRecord.character_changes.length) {
         for (const changeLine of parsedRecord.character_changes) {
           const idx1 = changeLine.indexOf('｜');
@@ -2001,6 +2051,7 @@ function checkProject(project, { strict = false, warningsOut = null, driftWarnin
       }
     }
   }
+  reportTitleDrifts(titleDrifts.sort((a, b) => a.chapter - b.chapter), driftWarnings);
   for (const name of state.context.active_character_names) {
     const lastUpdated = lastSnapshotUpdateByChar.get(name) ?? state.imported_through_chapter;
     const staleChapters = new Set();
@@ -2184,7 +2235,82 @@ function recordPrefill(state, record) {
   return { delta, snapshots, notes };
 }
 
-function entryShapes(chapter) {
+function volumeForeshadowRows(project) {
+  const outlineDir = path.join(String(project), '大纲');
+  if (!isDir(outlineDir)) return [];
+  const rows = [];
+  for (const file of fs.readdirSync(outlineDir).filter((name) => /^卷纲.*\.md$/.test(name)).sort()) {
+    let text;
+    try {
+      ({ text } = wordcountCore.readUtf8Strict(path.join(outlineDir, file)));
+    } catch {
+      continue;
+    }
+    let columns = null;
+    let inTable = false;
+    for (const line of text.split(/\r?\n/)) {
+      if (!line.trim().startsWith('|')) {
+        inTable = false;
+        columns = null;
+        continue;
+      }
+      const cells = line.trim().replace(/^\||\|$/g, '').split(/(?<!\\)\|/).map((cell) => cell.replace(/\\\|/g, '｜').trim());
+      if (!inTable) {
+        inTable = true;
+        const find = (pattern) => cells.findIndex((cell) => pattern.test(cell));
+        const id = find(/编号|ID/i);
+        const summary = cells.findIndex((cell, index) => index !== id && /伏笔|内容|摘要/.test(cell));
+        const planted = find(/埋/);
+        columns = id >= 0 && summary >= 0 && planted >= 0 ? { id, summary, planted, planned: find(/收/) } : null;
+        continue;
+      }
+      if (!columns) continue;
+      const match = /F(\d+)/.exec(cells[columns.id] || '');
+      if (!match) continue;
+      rows.push({
+        id: `F${match[1]}`,
+        summary: cells[columns.summary] || '',
+        planted: cells[columns.planted] || '',
+        planned_resolution: columns.planned >= 0 ? cells[columns.planned] || '' : '',
+        file: `大纲/${file}`,
+      });
+    }
+  }
+  return rows;
+}
+
+// 「第10-12章」「第1章、第12-13章」「约第31-35章」都认；「第二卷第3章」是卷内章号，不认。
+function chapterTextIncludes(text, chapter) {
+  for (const match of text.matchAll(/(卷\s*)?第([\d\s、,，\-–—~～至到约第章]*\d)\s*章/g)) {
+    if (match[1]) continue;
+    for (const part of match[2].split(/[、,，]/)) {
+      const numbers = (part.match(/\d+/g) || []).map(Number);
+      if (numbers.length && numbers[0] <= chapter && chapter <= numbers[numbers.length - 1]) return true;
+    }
+  }
+  return false;
+}
+
+function foreshadowNumbering(project, state, chapter) {
+  const rows = volumeForeshadowRows(project);
+  const used = [...Object.keys(state.foreshadow), ...rows.map((row) => row.id)].map((id) => Number(id.slice(1)));
+  const clip = (text) => (charLen(text) > 120 ? `${Array.from(text).slice(0, 120).join('')}…` : text);
+  const planned = rows
+    .filter((row) => chapterTextIncludes(row.planted, chapter))
+    .map((row) => ({
+      ...row,
+      summary: clip(row.summary),
+      planned_resolution: clip(row.planned_resolution),
+      ...(state.foreshadow[row.id] ? { tracked_summary: clip(state.foreshadow[row.id].summary) } : {}),
+    }));
+  return {
+    nextId: `F${padChapter(Math.max(0, ...used) + 1)}`,
+    planned: planned.slice(0, PLANNED_FORESHADOW_MAX),
+    omitted: Math.max(0, planned.length - PLANNED_FORESHADOW_MAX),
+  };
+}
+
+function entryShapes(chapter, nextForeshadowId) {
   const snapshotShape = {};
   for (const k of SNAPSHOT_TEXT_FIELDS) snapshotShape[k] = '一句话';
   for (const k of SNAPSHOT_LIST_FIELDS) snapshotShape[k] = ['一条一句'];
@@ -2192,7 +2318,7 @@ function entryShapes(chapter) {
     'delta.character_changes[]': { name: '角色名', change: '一句话：本章起了什么变化' },
     'delta.foreshadow_changes[]': {
       action: 'upsert（撤掉整条写 delete，只带 id）',
-      id: 'F007',
+      id: nextForeshadowId,
       summary: '伏笔一句话',
       planted_chapter: chapter,
       planned_resolution_chapter: '计划回收章的整数，未定写 null',
@@ -2215,6 +2341,450 @@ function entryShapes(chapter) {
   };
 }
 
+function requireRewindable(project, state, through) {
+  const last = state.last_committed_chapter;
+  const imported = state.imported_through_chapter;
+  requireCondition(
+    through >= 1,
+    `不能退到第${through}章：--through 最小是 1；要从第1章重写，就备份并移走 追踪/ 和旧正文，重新 init`
+  );
+  requireCondition(
+    through < last,
+    `追踪现在就到第${last}章，退不到第${through}章末；--through 要小于 ${last}`
+  );
+  requireCondition(
+    through >= imported,
+    `第1-${imported}章是导入时一次登记的，没有逐章记录，查不出第${through}章末是什么情况；最早只能退到第${imported}章`
+  );
+  requireCondition(
+    through === imported || exists(deltaPath(trackingRoot(project), through)),
+    `第${through}章没有逐章记录（跳过没写，或记录被删），不能当退回点；换一个有记录的章`
+  );
+}
+
+function proseAfter(project, through) {
+  const proseDir = path.join(path.resolve(String(project)), '正文');
+  if (!isDir(proseDir)) return [];
+  return fs
+    .readdirSync(proseDir)
+    .map((name) => ({ name, match: /^第\s*(\d+)(?:\s*章?\s*[-–—~～至到]+\s*第?\s*(\d+))?\s*章.*\.(?:md|txt)$/i.exec(name) }))
+    .filter(({ name, match }) => match && !name.includes('_原稿_') && Number(match[2] || match[1]) > through)
+    .sort((a, b) => Number(a.match[1]) - Number(b.match[1]))
+    .map(({ name }) => `正文/${name}`);
+}
+
+function readChapterRecords(project) {
+  const deltaDir = path.join(trackingRoot(project), '逐章记录');
+  if (!isDir(deltaDir)) return [];
+  return fs
+    .readdirSync(deltaDir)
+    .map((name) => ({ file: path.join(deltaDir, name), match: /^第(\d+)章\.md$/.exec(name) }))
+    .filter(({ match }) => match)
+    .map(({ file, match }) => ({ file, chapter: Number(match[1]), record: parseChapterRecord(file) }))
+    .filter(({ record }) => record !== null)
+    .sort((a, b) => a.chapter - b.chapter);
+}
+
+// 逐章记录里某一类条目按编号（或角色名）归拢：before 是退回点及以前，after 是以后。
+function recordHistory(records, through, section) {
+  const history = new Map();
+  for (const { chapter, record } of records) {
+    for (const line of record[section]) {
+      const cut = line.indexOf('｜');
+      if (cut <= 0) continue;
+      const key = line.slice(0, cut);
+      if (!history.has(key)) history.set(key, { before: [], after: [] });
+      history.get(key)[chapter <= through ? 'before' : 'after'].push({ chapter, text: line.slice(cut + 1) });
+    }
+  }
+  return history;
+}
+
+const DELETED_ROW = '删除当前登记';
+
+function foreshadowAsRecorded({ text }) {
+  const match = /^([^｜]+)｜(.*)｜回收(?:第(\d+)章|未定)$/.exec(text);
+  if (!match || !FORESHADOW_STATUSES.includes(match[1])) return null;
+  return { status: match[1], summary: match[2], planned_resolution_chapter: match[3] ? Number(match[3]) : null };
+}
+
+function timelineAsRecorded({ text, chapter }, current, through) {
+  const match = /^(.*?)｜事实：(.*)｜读者：(.*)｜([^｜]+)$/.exec(text);
+  if (!match || !REVEAL_STATUSES.includes(match[4])) return null;
+  const revealed = current.reveal_chapter !== null && current.reveal_chapter <= through ? current.reveal_chapter : chapter;
+  return {
+    story_time: match[1],
+    objective_fact: match[2],
+    reader_knowledge: match[3],
+    reveal_status: match[4],
+    reveal_chapter: match[4] === '未揭示' ? null : revealed,
+  };
+}
+
+function rewindDraft(project, state, through) {
+  const records = readChapterRecords(project);
+  const needsReview = [];
+  const dropped = { characters: [], foreshadow: [], timeline_events: [] };
+  const review = (item, note, later = []) => {
+    const entry = { item, note };
+    if (later.length) {
+      entry.later_changes = later.slice(-8).map(({ chapter, text }) => `第${chapter}章：${text.replace(/^核心｜/, '')}`);
+      if (later.length > 8) entry.later_changes.unshift(`更早还有 ${later.length - 8} 条，见逐章记录`);
+    }
+    needsReview.push(entry);
+  };
+  const isCore = ({ text }) => text.startsWith('核心｜');
+
+  review(
+    'context.position',
+    `story_time 和 scene 留空，填第${through}章结尾时的故事时间和地点` +
+      (state.context.position.volume_start_chapter > through ? '；卷名和卷起始章是后面那一卷的，也要改回' : '；卷名和卷起始章一并核对')
+  );
+
+  // 人物：只留退回点时在册的核心角色
+  const characters = {};
+  const characterHistory = recordHistory(records, through, 'character_changes');
+  const retiredAt = new Map();
+  const retiredItems = [];
+  for (const { chapter, record } of records) {
+    for (const item of record.retired) {
+      if (item.startsWith('角色状态：')) {
+        if (chapter <= through) retiredAt.set(item.slice('角色状态：'.length), chapter);
+      } else if (chapter > through) {
+        retiredItems.push({ chapter, text: item });
+      }
+    }
+  }
+  for (const [name, { before, after }] of characterHistory) {
+    const lastCore = before.filter(isCore).pop();
+    if (!lastCore || (retiredAt.get(name) || 0) >= lastCore.chapter || state.characters[name]) continue;
+    review(
+      `character_snapshots.${name}`,
+      `第${through}章末还在，后来退场、状态已删；对照正文补一份，在场就加进 active_character_names`,
+      after
+    );
+  }
+  for (const [name, snapshot] of Object.entries(state.characters)) {
+    const { before = [], after = [] } = characterHistory.get(name) || {};
+    const lastCore = before.filter(isCore).pop();
+    const laterCore = after.filter(isCore);
+    const retired = retiredAt.has(name) && retiredAt.get(name) >= (lastCore ? lastCore.chapter : 0);
+    // 没有任何记录的是 init 时就有的；导入的书里，前面没记录不等于前面没出场
+    const known = !retired && (lastCore || !laterCore.length || state.imported_through_chapter > 0);
+    if (!known) {
+      dropped.characters.push(name);
+      continue;
+    }
+    characters[name] = deepClone(snapshot);
+    if (laterCore.length) {
+      review(
+        `character_snapshots.${name}`,
+        `第${through}章后还更新过，现在是第${state.last_committed_chapter}章末的值，改回第${through}章末的` +
+          (lastCore
+            ? `；第${lastCore.chapter}章记的变化是：${lastCore.text.replace(/^核心｜/, '')}`
+            : `；第${through}章及以前没有变化记录，那时还没出场就整个删掉`),
+        laterCore
+      );
+    }
+  }
+
+  const rewindRows = (current, history, section, label, keep, restore) => {
+    const rows = [];
+    for (const [id, row] of Object.entries(current)) {
+      if (!keep(row)) {
+        dropped[section].push(id);
+        continue;
+      }
+      const { updated_chapter: updated, first_recorded_chapter: _first, ...fields } = row;
+      const { before = [], after = [] } = history.get(id) || {};
+      if (updated > through) {
+        const last = before.length ? before[before.length - 1] : null;
+        const recorded = last ? restore(last, row) : null;
+        Object.assign(fields, recorded || {});
+        if (section === 'timeline_events' && fields.reveal_chapter !== null && fields.reveal_chapter > through) {
+          fields.reveal_status = '未揭示';
+          fields.reveal_chapter = null;
+        }
+        review(
+          `${section} ${id}`,
+          `第${updated}章改过；` +
+            (recorded
+              ? `已按第${last.chapter}章的记录还原，再对照一遍`
+              : `第${through}章及以前没有可还原的记录，现值可能是后来的，改回第${through}章末的情况，那时还没有就删掉`),
+          after
+        );
+      }
+      rows.push(fields);
+    }
+    for (const [id, { before, after }] of history) {
+      const last = before.length ? before[before.length - 1] : null;
+      if (!last || last.text === DELETED_ROW || current[id]) continue;
+      review(`${section} ${id}`, `第${through}章末还在，后来删了；要的话补回这条${label}。当时记的是：${last.text}`, after);
+    }
+    return rows;
+  };
+  const foreshadow = rewindRows(
+    state.foreshadow,
+    recordHistory(records, through, 'foreshadow_changes'),
+    'foreshadow',
+    '伏笔',
+    (row) => row.planted_chapter <= through,
+    foreshadowAsRecorded
+  );
+  const timeline = rewindRows(
+    state.timeline,
+    recordHistory(records, through, 'timeline_events'),
+    'timeline_events',
+    '时间线',
+    (row) => row.first_recorded_chapter <= through,
+    (entry, row) => timelineAsRecorded(entry, row, through)
+  );
+
+  review(
+    'context',
+    `long_term_constraints、continuity_risks、active_character_names 是第${state.last_committed_chapter}章末的，` +
+      `逐条看：第${through}章后才有的删掉，作废的改掉` +
+      (retiredItems.length ? '；later_changes 是后来撤下的，当时还有效就加回' : ''),
+    retiredItems
+  );
+  const recentByChapter = new Map(
+    state.context.recent_chapters.filter((item) => item.chapter <= through).map((item) => [item.chapter, item])
+  );
+  for (const { chapter, record } of records) {
+    if (chapter <= through && record.result) recentByChapter.set(chapter, { chapter, summary: record.result });
+  }
+  const closing = records.find((item) => item.chapter === through);
+  review(
+    'context.next_chapter_commitments',
+    closing
+      ? `是当时给旧的第${through + 1}章留的，新剧情不接的删掉`
+      : `第${through}章没有逐章记录，留空了，按正文和新剧情补`
+  );
+  const { position } = state.context;
+  return {
+    document: {
+      schema_version: INPUT_SCHEMA_VERSION,
+      through,
+      expected_state_revision: state.state_revision,
+      book_title: state.book_title,
+      context: {
+        position: { ...position, story_time: '', scene: '' },
+        long_term_constraints: [...state.context.long_term_constraints],
+        active_character_names: state.context.active_character_names.filter((name) => characters[name]),
+        continuity_risks: [...state.context.continuity_risks],
+        recent_chapters: [...recentByChapter.values()].sort((a, b) => a.chapter - b.chapter).slice(-3),
+        next_chapter_commitments: closing ? [...closing.record.next_chapter_commitments] : [],
+      },
+      character_snapshots: characters,
+      foreshadow,
+      timeline_events: timeline,
+    },
+    needsReview,
+    dropped,
+  };
+}
+
+function writeRewindDraft(project, through, { force = false } = {}) {
+  requireNoRetiredTrackingPaths(trackingRoot(project));
+  const state = loadState(project);
+  requireRewindable(project, state, through);
+  const { document, needsReview, dropped } = rewindDraft(project, state, through);
+  const out = path.join(String(project), '.story', 'work', 'rewind.json');
+  let kept = false;
+  if (exists(out) && !force) {
+    const existing = readJson(out);
+    kept =
+      isPlainObject(existing) &&
+      existing.through === through &&
+      existing.expected_state_revision === state.state_revision;
+  }
+  if (!kept) atomicWriteText(out, `${JSON.stringify(document, null, 1)}\n`);
+  return {
+    draft: out,
+    through,
+    expected_state_revision: state.state_revision,
+    fill:
+      (kept ? '已有这次退回的草稿，原样保留；要从头生成加 --force。' : '') +
+      `追踪还没动。把草稿改成第${through}章末的情况：needs_review 逐条对照第${through}章正文和逐章记录改，dropped 是没放进草稿的后期条目，其中第${through}章前就有的自己补回；` +
+      `前${through}章后来修订过的，涉及的条目也看一遍；伏笔的计划回收章按新剧情核对。改完把 prose_to_move 列的正文移出 正文/（可放 .story/backup/），` +
+      `再运行 rewind --through ${through} --input 草稿。`,
+    needs_review: needsReview,
+    dropped,
+    prose_to_move: proseAfter(project, through),
+  };
+}
+
+function copyTree(source, target) {
+  fs.mkdirSync(target, { recursive: true });
+  for (const name of fs.readdirSync(source)) {
+    if (name === '.tracking-commit.lock') continue;
+    const from = path.join(source, name);
+    const to = path.join(target, name);
+    if (isDir(from)) copyTree(from, to);
+    else fs.copyFileSync(from, to);
+  }
+}
+
+function backupTracking(project, state) {
+  const backupRoot = path.join(String(project), '.story', 'backup');
+  const base = `追踪_第${state.last_committed_chapter}章_修订${state.state_revision}`;
+  const earlier = [];
+  let name = base;
+  for (let n = 2; exists(path.join(backupRoot, name)); n += 1) {
+    earlier.push(path.join(backupRoot, name));
+    name = `${base}_${n}`;
+  }
+  const target = path.join(backupRoot, name);
+  const partial = path.join(backupRoot, `.${name}.${crypto.randomBytes(4).toString('hex')}.tmp`);
+  try {
+    copyTree(trackingRoot(project), partial);
+    fs.renameSync(partial, target);
+  } catch (err) {
+    try {
+      fs.rmSync(partial, { recursive: true, force: true });
+    } catch {
+      // ignore
+    }
+    throw new TrackingError(`备份 追踪/ 失败，什么都没改：${err.message}`);
+  }
+  return { target, earlier };
+}
+
+// 退回点之后各章没清掉的草稿装的是旧剧情，留在原名上会被下次 draft 合并进去。
+function setAsideStaleDrafts(project, state, through) {
+  const workRoot = path.join(String(project), '.story', 'work');
+  if (!isDir(workRoot)) return [];
+  const moved = [];
+  for (const name of fs.readdirSync(workRoot).sort()) {
+    const match = /^第(\d+)章$/.exec(name);
+    const draft = path.join(workRoot, name, 'tracking.json');
+    if (!match || Number(match[1]) <= through || !exists(draft)) continue;
+    const target = path.join(workRoot, name, `tracking_退回前_修订${state.state_revision}.json`);
+    fs.renameSync(draft, target);
+    moved.push(target);
+  }
+  return moved;
+}
+
+function rewindLocked(project, through, document, { warningsOut = null } = {}) {
+  const tracking = trackingRoot(project);
+  requireNoRetiredTrackingPaths(tracking);
+  const state = loadState(project);
+  requireRewindable(project, state, through);
+  const { through: inputThrough, expected_state_revision: expectedRevision, ...initial } = asMapping(document, 'rewind input');
+  requireCondition(
+    inputThrough === through,
+    `草稿是退到第${inputThrough}章的，和 --through ${through} 不一致；核对章号，或重新生成草稿`
+  );
+  requireCondition(
+    expectedRevision === state.state_revision,
+    `草稿生成后追踪又改过（草稿按修订 ${expectedRevision}，现在是 ${state.state_revision}）；重新运行 rewind --through ${through} 生成草稿再改`
+  );
+  requireCondition(
+    initial.last_chapter === undefined,
+    'rewind input 不收 last_chapter，退到哪章只看 through'
+  );
+  const softWarnings = [];
+  const rewound = normalizeInitialDocument(
+    { ...initial, last_chapter: through },
+    softWarnings,
+    `rewind 草稿没填完：照 needs_review 补上第${through}章末的值`
+  );
+  const leftover = proseAfter(project, through);
+  requireCondition(
+    leftover.length === 0,
+    `正文/ 里还有第${through}章以后的正文，先移走（可放 .story/backup/）再退：${leftover.join('、')}`
+  );
+
+  const records = readChapterRecords(project);
+  const foreshadowHistory = recordHistory(records, through, 'foreshadow_changes');
+  const timelineHistory = recordHistory(records, through, 'timeline_events');
+  const updatedChapter = (history, id, previous) => {
+    if (previous.updated_chapter <= through) return previous.updated_chapter;
+    const { before = [] } = history.get(id) || {};
+    return before.length ? before[before.length - 1].chapter : through;
+  };
+  for (const [id, row] of Object.entries(rewound.foreshadow)) {
+    const previous = state.foreshadow[id];
+    if (!previous) continue;
+    row.updated_chapter = updatedChapter(foreshadowHistory, id, previous);
+  }
+  for (const [id, event] of Object.entries(rewound.timeline)) {
+    const previous = state.timeline[id];
+    if (!previous) continue;
+    event.first_recorded_chapter = Math.min(previous.first_recorded_chapter, through);
+    event.updated_chapter = updatedChapter(timelineHistory, id, previous);
+  }
+  const nextState = normalizeState({
+    ...rewound,
+    imported_through_chapter: state.imported_through_chapter,
+    state_revision: state.state_revision + 1,
+    wordcount_records: Object.fromEntries(
+      Object.entries(state.wordcount_records).filter(([chapter]) => Number(chapter) <= through)
+    ),
+    skipped_chapters: state.skipped_chapters || [],
+  });
+  const views = renderViews(nextState);
+  const nextStatePayload = jsonPayload(nextState);
+
+  // 先备份；派生视图和逐章记录先动，状态文件最后写。中断时状态仍是旧修订，check 会报不一致，同一份草稿可重跑。
+  const { target: backup, earlier } = backupTracking(project, state);
+  const staleDrafts = setAsideStaleDrafts(project, state, through);
+  writeViews(tracking, views);
+  const deltaDir = path.join(tracking, '逐章记录');
+  const removedRecords = [];
+  for (const name of isDir(deltaDir) ? fs.readdirSync(deltaDir).sort() : []) {
+    const match = /^第(\d+)章\.md$/.exec(name);
+    if (!match || Number(match[1]) <= through) continue;
+    fs.unlinkSync(path.join(deltaDir, name));
+    removedRecords.push(`逐章记录/${name}`);
+  }
+  _hooks.atomicWriteText(statePath(project), nextStatePayload);
+  for (const msg of softWarnings) emitWarning(msg, warningsOut);
+  warnSizes(views, null, warningsOut);
+  const payload = {
+    last_committed_chapter: nextState.last_committed_chapter,
+    state_revision: nextState.state_revision,
+    backup,
+    removed_records: removedRecords,
+    removed_characters: Object.keys(state.characters).filter((name) => !nextState.characters[name]),
+    warnings: warningsOut || [],
+  };
+  if (earlier.length) payload.earlier_backups = earlier;
+  if (staleDrafts.length) payload.stale_drafts = staleDrafts;
+  return payload;
+}
+
+function rewindProject(project, through, document, options = {}) {
+  return withProjectWriteLock(project, () => rewindLocked(project, through, document, options));
+}
+
+function outlineChapterTitle(project, chapter) {
+  const titleRe = new RegExp(`^#{1,4}\\s*第\\s*0*${chapter}\\s*章\\s*[：:]\\s*(.+?)\\s*$`, 'm');
+  try {
+    const { outline } = wordcountCore.readChapterOutline(project, chapter);
+    const match = titleRe.exec(outline);
+    return match ? match[1].trim() : '';
+  } catch {
+    const outlineDir = path.join(String(project), '大纲');
+    if (isDir(outlineDir)) {
+      const outlineRe = /^细纲_第(\d+)章/;
+      const candidates = fs
+        .readdirSync(outlineDir)
+        .filter((n) => {
+          const m = outlineRe.exec(n);
+          return m && Number(m[1]) === chapter && n.endsWith('.md');
+        })
+        .sort();
+      for (const name of candidates) {
+        const match = titleRe.exec(fs.readFileSync(path.join(outlineDir, name), 'utf8'));
+        if (match) return match[1].trim();
+      }
+    }
+  }
+  return '';
+}
+
 function draftTransaction(project, chapter, { state = null, allowGap = false } = {}) {
   const st = state || loadState(project);
   const last = st.last_committed_chapter;
@@ -2231,32 +2801,7 @@ function draftTransaction(project, chapter, { state = null, allowGap = false } =
     (allowGap && chapter > st.imported_through_chapter && !exists(deltaPath(trackingRoot(project), chapter)))
       ? 'append'
       : 'revision';
-  let title = '';
-  const titleRe = new RegExp(`^#{1,4}\\s*第\\s*0*${chapter}\\s*章\\s*[：:]\\s*(.+?)\\s*$`, 'm');
-  try {
-    const { outline } = wordcountCore.readChapterOutline(project, chapter);
-    const match = titleRe.exec(outline);
-    if (match) title = match[1].trim();
-  } catch {
-    const outlineDir = path.join(String(project), '大纲');
-    if (isDir(outlineDir)) {
-      const outlineRe = /^细纲_第(\d+)章/;
-      const candidates = fs
-        .readdirSync(outlineDir)
-        .filter((n) => {
-          const m = outlineRe.exec(n);
-          return m && Number(m[1]) === chapter && n.endsWith('.md');
-        })
-        .sort();
-      for (const name of candidates) {
-        const match = titleRe.exec(fs.readFileSync(path.join(outlineDir, name), 'utf8'));
-        if (match) {
-          title = match[1].trim();
-          break;
-        }
-      }
-    }
-  }
+  let title = outlineChapterTitle(project, chapter);
   const context = deepClone(st.context);
   const previousPosition = { story_time: context.position.story_time, scene: context.position.scene };
   let delta = {
@@ -2444,7 +2989,7 @@ function parseCliArgs(argv) {
     return { command: 'init-draft', project: null, input: null, chapter: null, out: null, force: false, strict: false, allowGap: false, initExample: true };
   }
   const command = argv[0];
-  if (!['init', 'init-draft', 'commit', 'check', 'draft'].includes(command)) {
+  if (!['init', 'init-draft', 'commit', 'check', 'draft', 'rewind'].includes(command)) {
     return { error: `invalid command: ${command}` };
   }
   const args = {
@@ -2452,6 +2997,7 @@ function parseCliArgs(argv) {
     project: null,
     input: null,
     chapter: null,
+    through: null,
     out: null,
     force: false,
     strict: false,
@@ -2472,18 +3018,22 @@ function parseCliArgs(argv) {
         args.initExample = true;
       } else if (token === '--project' || token.startsWith('--project=')) {
         args.project = readVal('--project');
-      } else if ((command === 'init' || command === 'commit') && (token === '--input' || token.startsWith('--input='))) {
+      } else if (['init', 'commit', 'rewind'].includes(command) && (token === '--input' || token.startsWith('--input='))) {
         args.input = readVal('--input');
       } else if (command === 'draft' && (token === '--chapter' || token.startsWith('--chapter='))) {
         const raw = readVal('--chapter');
         if (!/^-?\d+$/.test(raw)) return { error: `invalid --chapter: ${raw}` };
         args.chapter = Number(raw);
+      } else if (command === 'rewind' && (token === '--through' || token.startsWith('--through='))) {
+        const raw = readVal('--through');
+        if (!/^-?\d+$/.test(raw)) return { error: `invalid --through: ${raw}` };
+        args.through = Number(raw);
       } else if ((command === 'draft' || command === 'init-draft') && (token === '--out' || token.startsWith('--out='))) {
         args.out = readVal('--out');
-      } else if (command === 'draft' && token === '--force') {
+      } else if ((command === 'draft' || command === 'rewind') && token === '--force') {
         args.force = true;
       } else if (command === 'init' && token === '--force') {
-        return { error: '--force is only supported by draft; init never overwrites existing tracking state' };
+        return { error: '--force is only supported by draft and rewind; init never overwrites existing tracking state' };
       } else if (command === 'check' && token === '--strict') {
         args.strict = true;
       } else if ((command === 'commit' || command === 'draft') && token === '--allow-gap') {
@@ -2505,6 +3055,9 @@ function parseCliArgs(argv) {
   if (command === 'draft' && args.chapter === null) {
     return { error: 'missing required --chapter' };
   }
+  if (command === 'rewind' && args.through === null) {
+    return { error: 'missing required --through' };
+  }
   return args;
 }
 
@@ -2517,7 +3070,8 @@ function main(argv = process.argv.slice(2)) {
         '  init-draft [--project DIR] [--out FILE]\n' +
         '  commit --project DIR --input FILE [--allow-gap]\n' +
         '  draft  --project DIR --chapter N [--out FILE] [--force] [--allow-gap]\n' +
-        '  check  --project DIR [--strict]\n'
+        '  check  --project DIR [--strict]\n' +
+        '  rewind --project DIR --through N [--force] | --through N --input FILE\n'
     );
     return 0;
   }
@@ -2631,22 +3185,38 @@ function main(argv = process.argv.slice(2)) {
           'previous_position；换卷时连同 volume 与 volume_start_chapter 一起改）。' +
           fill;
       }
+      const numbering = foreshadowNumbering(project, state, args.chapter);
+      fill +=
+        `新伏笔的编号：本章埋的是 planned_foreshadow 里那条，就用它的编号（它带 tracked_summary 且说的是另一件事，说明编号已被占用，改用新编号）；` +
+        `其余从 ${numbering.nextId} 起往后编。`;
       const payload = {
         draft: out,
         mode: document.mode,
         expected_state_revision: document.expected_state_revision,
         fill: `${refreshed ? `${refreshed}；要从头生成加 --force。` : ''}${fill}`,
         limits_chars: DRAFT_LIMITS,
-        shapes: entryShapes(args.chapter),
+        next_foreshadow_id: numbering.nextId,
+        planned_foreshadow: numbering.planned,
+        shapes: entryShapes(args.chapter, numbering.nextId),
         current_snapshots: snapshots,
         snapshot_files: snapshotFiles,
       };
+      if (numbering.omitted) {
+        payload.planned_foreshadow_omitted = numbering.omitted;
+      }
       if (omittedSnapshots.length) {
         payload.omitted_active_snapshots = omittedSnapshots;
       }
       if (Object.keys(previousPosition).length > 0) {
         payload.previous_position = previousPosition;
       }
+      emit(JSON.stringify(payload));
+      return 0;
+    }
+    if (args.command === 'rewind') {
+      const payload = args.input
+        ? rewindProject(project, args.through, readJson(args.input), { warningsOut: warnings })
+        : writeRewindDraft(project, args.through, { force: args.force });
       emit(JSON.stringify(payload));
       return 0;
     }
@@ -2698,6 +3268,9 @@ module.exports = {
   initialize,
   applyTransaction,
   checkProject,
+  outlineTitleDrift,
+  describeTitleDrift,
+  rewindProject,
   draftTransaction,
   main,
 };

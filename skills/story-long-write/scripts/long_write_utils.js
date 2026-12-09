@@ -242,6 +242,36 @@ function scoreOverlap(text, hint) {
   return score;
 }
 
+function countOccurrences(text, needle) {
+  return text && needle ? text.split(needle).length - 1 : 0;
+}
+
+/**
+ * 带间隔号的人名（「罗兰·贝尔」），细纲和伏笔里常只写前半截。返回 (text, name) => 出现次数：
+ * 简称不重名时按简称数（全名里含简称，不重复计），否则只认全名。
+ */
+function nameMatcher(names) {
+  const plain = (name) => name.replace(/[・•]/g, '·');
+  const heads = new Map(names.map((name) => [name, plain(name).split('·')[0].trim()]));
+  const keys = new Map();
+  for (const name of names) {
+    const head = heads.get(name);
+    const usable =
+      plain(name).includes('·') &&
+      Array.from(head).length >= 2 &&
+      names.every((other) => plain(other) === plain(name) || heads.get(other) !== head);
+    keys.set(name, usable ? head : name);
+  }
+  return (text, name) => {
+    const key = keys.get(name) || name;
+    if (key === name) return countOccurrences(text, name);
+    // 「罗兰德」里的「罗兰」不算：先抹掉含有这个简称的其他人名
+    const longer = [...keys.values()].filter((other) => other !== key && other.includes(key));
+    longer.sort((a, b) => b.length - a.length);
+    return countOccurrences(longer.reduce((rest, other) => rest.split(other).join('\n'), String(text || '')), key);
+  };
+}
+
 function formatTableCompact(text, maxRows = 6, maxRowChars = 130) {
   const out = [];
   for (const { header, rows } of parseMarkdownTables(text)) {
@@ -287,5 +317,6 @@ module.exports = {
   trimCap,
   cleanBulletLines,
   scoreOverlap,
+  nameMatcher,
   formatTableCompact,
 };

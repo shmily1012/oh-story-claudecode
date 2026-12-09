@@ -19,6 +19,8 @@ from _test_helpers import (
     make_memory_remember,
     make_memory_tx,
     make_short_meta,
+    make_tracking_init,
+    make_tracking_tx,
     node_eval,
     read_text,
     run_node,
@@ -1213,6 +1215,66 @@ class PipelineTests(unittest.TestCase):
         anchor_section = prompt_body.split('——— 近期时间锚点', 1)[1].split('\n\n——— ', 1)[0]
         anchor_body = anchor_section.split('\n', 1)[1].strip()
         self.assertLessEqual(len(anchor_body.replace('\n', '')), 180, anchor_body)
+
+    def test_short_form_of_a_dotted_name_brings_in_state_card_and_foreshadow(self):
+        # 细纲写「罗兰」、追踪和人物卡用「罗兰·贝尔」：近况、人物卡、伏笔都要带入；简称有歧义时只认全名
+        def person(state):
+            return {'identity': '守塔人', 'location': '北岬', 'goal': '找账本', 'state': state,
+                    'abilities_resources': [], 'relationships': [], 'knowledge': [], 'open_threads': []}
+
+        def entity(characters, cards=(), outline='罗兰独自上塔'):
+            shutil.rmtree(self.book / '设定/角色', ignore_errors=True)
+            for name in cards:
+                self.put(f'设定/角色/{name}.md', f'# {name}\n- 性格底色：{name}的性子\n')
+            self.put('追踪/_tracking-state.json', json.dumps({
+                'last_committed_chapter': 0, 'characters': characters, 'timeline': {},
+                'context': {'active_character_names': list(characters), 'recent_chapters': []},
+                'foreshadow': {'F001': {'id': 'F001', 'summary': '罗兰欠下旧债', 'planted_chapter': 1,
+                                        'planned_resolution_chapter': None, 'status': '已埋', 'importance': '低'}},
+            }, ensure_ascii=False))
+            return node_eval(
+                'const m=require(process.argv[1]);const r=m.recallEntityStateContext(process.argv[2],1,process.argv[3],"");'
+                'process.stdout.write(r?r.text:"");',
+                SCRIPTS / 'build_writer_prompt.js', self.book, outline,
+            ).stdout
+
+        for dot in '·・•':
+            full = f'罗兰{dot}贝尔'
+            text = entity({full: person('手断了')}, [full])
+            self.assertIn(f'- {full}：身份：守塔人', text)
+            self.assertIn(f'角色卡「{full}」', text)
+            self.assertIn('F001', text)
+        two = {'罗兰·贝尔': person('甲状态'), '罗兰·格林': person('乙状态')}
+        self.assertNotRegex(entity(two), '甲状态|乙状态|F001')
+        self.assertIn('甲状态', entity(two, outline='罗兰·贝尔独自上塔'))
+        namesake = entity({'罗兰·贝尔': person('甲状态'), '罗兰': person('丙状态')})
+        self.assertIn('丙状态', namesake)
+        self.assertNotIn('甲状态', namesake)
+        self.assertNotIn('甲状态', entity({'罗兰·贝尔': person('甲状态'), '罗兰德': person('丁状态')}, outline='罗兰德上塔'))
+        self.assertNotIn('甲状态', entity({'罗·贝尔': person('甲状态')}, outline='罗上塔'))
+
+    def test_builder_warns_first_when_the_previous_chapter_is_still_the_old_plot(self):
+        init = Path(self.tmp.name) / 'init.json'
+        write_json(init, make_tracking_init(book_title='雾港来信'))
+        self.assertEqual(self.call('tracking_commit.js', 'init', '--project', self.book, '--input', init).returncode, 0)
+        tx = make_tracking_tx(1, expected_revision=0)
+        tx['chapter_title'] = '一封信'
+        write_json(init, tx)
+        done = self.call('tracking_commit.js', 'commit', '--project', self.book, '--input', init)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.put('正文/第001章_一封信.md', '# 第001章 一封信\n\n他把信收了起来。\n')
+        self.put('大纲/细纲_第002章.md', '### 第 2 章：回信\n- 目标情绪：犹疑\n- 主角目标/关键选择：回信\n')
+
+        def first_report_line():
+            result = self.build(2)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            return result.stdout.split('以下不进 prompt：', 1)[1].strip().splitlines()[0]
+
+        self.assertNotIn('旧剧情', first_report_line())
+        self.outline.write_text(read_text(self.outline).replace('一封信', '两封信'), encoding='utf-8')
+        line = first_report_line()
+        self.assertIn('上一章正文还是旧剧情，下面带入的结尾和人物近况不能用', line)
+        self.assertIn('第1章细纲现在叫《两封信》，登记的正文是《一封信》', line)
 
     def test_builder_omits_timeline_anchors_when_state_empty_or_absent(self):
         result = self.build()
