@@ -1088,7 +1088,7 @@ function renderDelta(chapter, title, delta, coreNames, restated = null) {
     `- 结果：${delta.result}`,
     ...renderCommitments(delta.next_chapter_commitments),
     ...(restated
-      ? [`- 重登：写到第${restated.through}章时${restated.changed.length ? `｜改动 ${restated.changed.join('/')}` : ''}`]
+      ? [`- ${restated.late ? '补登' : '重登'}：写到第${restated.through}章时${restated.changed.length ? `｜改动 ${restated.changed.join('/')}` : ''}`]
       : []),
     '',
     '## 角色变化',
@@ -1899,7 +1899,7 @@ function parseChapterRecord(filePath) {
         inCommitments = value === '';
         record.next_chapter_commitments = value === '无' || value === '' ? [] : value.split('；');
       } else {
-        const restated = /^重登：写到第(\d+)章时(?:｜改动 (.+))?$/.exec(item);
+        const restated = /^(?:重登|补登)：写到第(\d+)章时(?:｜改动 (.+))?$/.exec(item);
         if (restated) record.restated = { through: Number(restated[1]), changed: restated[2] ? restated[2].split('/') : [] };
       }
       continue;
@@ -1954,6 +1954,7 @@ function applyTransactionLocked(project, document, { allowGap = false, warningsO
   if (transaction.chapter < nextState.last_committed_chapter) {
     const earlier = previousRecord && previousRecord.restated ? previousRecord.restated.changed : [];
     restated = {
+      late: transaction.mode === 'append',
       through: nextState.last_committed_chapter,
       changed: [...new Set([...earlier, ...changedEntries(state, nextState, transaction)])],
     };

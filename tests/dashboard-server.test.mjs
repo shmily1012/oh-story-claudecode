@@ -2137,6 +2137,7 @@ describe("Story overview parsing rules", () => {
         "| F003 | 钟楼的守夜人换过人 | 约第31-35章 | 待定 |",
         "| F004 | 玉佩来历 | 第3章 | 第9章 |",
         "| F005 | 船票 | 第20章 | 第30章 |",
+        "| F006 | 镇长资助走私船队 | 第4章 | 第20章 |",
       ].join("\n"),
       "utf8",
     );
@@ -2149,8 +2150,9 @@ describe("Story overview parsing rules", () => {
           F001: row("F001", "塔底的生锈铁锁被人撬过", 3), // 推迟一章才埋，还是同一条
           F002: row("F002", "罗兰口袋里的半截船票", 4),
           F003: row("F003", "厨娘左手缺一根手指", 5),
-          F004: row("F004", "母亲留下的信物遇血发热", 5), // 只差两章，写法不同也算同一条
+          F004: row("F004", "母亲留下的玉佩遇血发热", 5), // 只差两章，有共同字眼就算同一条
           F005: row("F005", "船票", 5), // 内容很短也能对上
+          F006: row("F006", "罗兰口袋里的半截船票", 5), // 只差一章，但毫不相干
         },
       }),
       "utf8",
@@ -2164,7 +2166,9 @@ describe("Story overview parsing rules", () => {
       "F002 镇长暗中资助走私船队 unplanted",
       "F003 厨娘左手缺一根手指 unscheduled",
       "F003 钟楼的守夜人换过人 unplanted",
-      "F004 母亲留下的信物遇血发热 open",
+      "F004 母亲留下的玉佩遇血发热 open",
+      "F006 罗兰口袋里的半截船票 unscheduled",
+      "F006 镇长资助走私船队 open",
       "F005 船票 open",
     ].sort());
     assert.equal(overview.threads.find((thread) => thread.summary.startsWith("罗兰")).plannedText, "");

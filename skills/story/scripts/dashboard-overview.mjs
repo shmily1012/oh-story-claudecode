@@ -552,10 +552,10 @@ function differentThread(tracked, planned) {
   if (tracked.planted === null || planned.planted === null || tracked.planted === planned.planted) return false;
   const range = chapterRange(planned.plantedText);
   if (rangeContains(range, tracked.planted)) return false;
-  // 提前或推迟几章埋很常见；隔得远才看内容，内容短的门槛跟着降。
-  if (Math.abs(tracked.planted - planned.planted) <= 3) return false;
+  // 提前或推迟几章埋很常见：隔得近只要有一处共同字眼就算同一条；隔得远要更多，内容短的门槛跟着降。
   const [left, right] = [characterPairs(tracked.summary), characterPairs(planned.summary)];
   const shared = [...left].filter((pair) => right.has(pair)).length;
+  if (Math.abs(tracked.planted - planned.planted) <= 3) return shared === 0;
   return shared < Math.min(3, Math.ceil(Math.min(left.size, right.size) / 2));
 }
 

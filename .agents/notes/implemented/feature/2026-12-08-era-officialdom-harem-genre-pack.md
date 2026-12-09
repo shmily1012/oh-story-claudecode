@@ -22,7 +22,7 @@ Related: [以高分匿名真库切片替代流派包 AI 合成示范切片](../a
    - 第 5 节两段案例片段和第 4 节的改写示范均为本次原创，包内明说「不是任何一本书的节选」；包里没有引用任何统计数字。frontmatter 的 `confidence` 标 `medium`。
 2. **路由**（`skills/story-long-write/scripts/build_writer_prompt.js`）：
    - 新包登记进 `MALE_GENRE_CARDS`；整词别名（年代官场、官场后宫、重生官场多女主、官场多女主、年代仕途、仕途后宫、官场红颜、八零官场、九零官场）走既有的最长匹配，压过被包住的「官场」「年代」「仕途」。
-   - 新增 `COMBO_GENRE_ROUTES`：题材拆开写时，「官场 / 仕途 / 权力巅峰 / 体制内 / 选调生」任一 +「后宫 / 多女主 / 红颜 / 年代 / 七零八零九零」任一同时出现，就把新包提到主包，并把女频包从辅包里去掉；出现古代、架空、王朝、朝堂、宫斗、宅斗等词或判为女频时不触发。
+   - 新增 `COMBO_GENRE_ROUTES`：题材拆开写时，「官场 / 仕途 / 权力巅峰 / 体制内 / 选调生」、「年代 / 七零八零九零」、「后宫 / 多女主 / 红颜」三组各有一个词同时出现，才把新包提到主包，并把女频包从辅包里去掉；出现古代、架空、王朝、朝堂、宫斗、宅斗、无 CP、单女主，或判为女频时不触发。（最初只要求官场加年代或后宫其一，独立审查发现「官场 / 年代 / 无CP」会被错配成多女主，收紧为三组都要。）
    - 没有把单独的「后宫」「多女主」「重生官场」登记成别名：前两个会把都市、玄幻的多女主书拉过来，第三个不带年代也不带多女主，仍归 `官场商战职场.md`。
 3. **登记处**：`scripts/shared-references.json`（部署副本 `skills/story-setup/references/agent-references/genre-styles/年代官场后宫.md` 由 `shared-references.py sync` 生成）、`scripts/doc-budget.json`、`skills/story-long-write/SKILL.md` 流派索引、`agent-reference-profiles.md` 索引、`skills/story-long-scan/references/genre-trends.md` 男频候选表、`官场商战职场.md` 导语里的分流指引、`scripts/test-writer-pipeline.py`（数量 23、正反路由用例）、README 中英文与 `docs/` 三处的「37 份 / 23 长篇」、CHANGELOG。
 4. **预算**：`story-long-write/SKILL.md` 原本只剩 1 字余量，索引多一条路径后预算 5050 → 5100；「长篇推翻重来（主会话）」首个分支因此超 3 字，17200 → 17250。新包轻于最重包 `悬疑灵异.md`（5791），各路径钉住项与 35K 硬上限都不用动。

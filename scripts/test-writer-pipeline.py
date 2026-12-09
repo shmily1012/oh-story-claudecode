@@ -441,7 +441,7 @@ class PipelineTests(unittest.TestCase):
         # 年代官场后宫：整词别名与拆开写的组合词都落新包；单写官场、年代乡村、年代军婚等仍归原包。
         era_pack = '年代官场后宫.md'
         for line in ['年代官场后宫', '重生官场多女主', '官场后宫', '年代官场', '八零官场 / 重生',
-                     '官场 / 年代 / 多女主', '重生 / 仕途 / 后宫', '年代重生 / 官场', '权力巅峰 · 红颜']:
+                     '官场 / 年代 / 多女主', '重生 / 八零 / 仕途 / 后宫', '年代重生 / 官场 / 红颜']:
             with self.subTest(era_hit=line):
                 self.put('设定/题材定位.md', f'# 题材定位\n- 题材类型：{line}\n')
                 out = self.build().stdout
@@ -455,7 +455,9 @@ class PipelineTests(unittest.TestCase):
                            ('年代军婚', '女频年代军婚.md'), ('女频年代 / 军婚 / 官场', '女频年代军婚.md'),
                            ('都市日常 / 多女主', '都市日常神豪.md'),
                            ('历史架空 / 官场 / 后宫', '历史架空权谋.md'),
-                           ('古言宅斗 / 后宫晋升 / 仕途', '古言宅斗重生.md')]:
+                           ('古言宅斗 / 后宫晋升 / 仕途', '古言宅斗重生.md'),
+                           ('官场 / 年代 / 无CP', '官场商战职场.md'), ('体制内 / 七零年代 / 励志', '官场商战职场.md'),
+                           ('都市 / 官场 / 红颜', '官场商战职场.md'), ('重生 / 仕途 / 后宫', '官场商战职场.md')]:
             with self.subTest(era_miss=line):
                 self.put('设定/题材定位.md', f'# 题材定位\n- 题材类型：{line}\n')
                 out = self.build().stdout
@@ -2458,6 +2460,8 @@ console.log('V5_SLICE_UNIT_OK');
             ('雾港旧事', '参考结构、文风不参考', False),
             ('雾港旧事', '借开篇节奏（文风除外）', False),
             ('雾港旧事', '参考大学校园口吻的反差梗', False),
+            ('雾港旧事', '学它的文风（不学剧情）', True),
+            ('雾港旧事', '学它的语感、不学设定', True),
         ]:
             with self.subTest(bench=bench, use=use):
                 self.set_profile('官场商战', '男频', bench, extra=table.format(use=use))
