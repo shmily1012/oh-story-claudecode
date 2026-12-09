@@ -32,7 +32,7 @@ test("@mobile 故事总览：从目录打开，切换标签，点人物看关系
   const progressTab = page.getByRole("tab", { name: "进程" });
   await expect(progressTab).toHaveAttribute("aria-selected", "true");
   await expect(progressTab).toBeFocused();
-  await expect(panel.locator(".ov-banner")).toContainText("已写到第 21 章");
+  await expect(panel.locator(".ov-banner")).toContainText("已写到第 22 章");
   await expect(panel.locator(".ov-segments li[data-stage='current']")).toContainText("离别开出花");
 
   await page.getByRole("tab", { name: /坑/ }).click();
@@ -43,7 +43,7 @@ test("@mobile 故事总览：从目录打开，切换标签，点人物看关系
   // 筛选会重画列表，焦点要留在刚点的那个按钮上。
   await expect(panel.locator(".ov-chip", { hasText: "已埋待收" })).toBeFocused();
   await expect(panel.locator(".ov-thread-group")).toHaveCount(1);
-  await panel.locator(".ov-thread", { hasText: "F054" }).click();
+  await panel.locator(".ov-thread", { hasText: "F055" }).click();
   await expect(panel).toBeHidden();
   await expect(page.locator("#editorTitle")).toHaveText("伏笔.md");
   await expect(page).not.toHaveURL(/overview=/);
