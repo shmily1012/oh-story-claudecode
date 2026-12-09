@@ -506,7 +506,7 @@ function findChapterFile(directory, chapter, { outline }) {
   const matches = [];
   for (const name of entries) {
     const fullPath = path.join(directory, name);
-    if (_isFile(fullPath) && _chapterNumberFromName(name, { outline }) === chapter) {
+    if (_chapterNumberFromName(name, { outline }) === chapter && _isFile(fullPath)) {
       matches.push(fullPath);
     }
   }

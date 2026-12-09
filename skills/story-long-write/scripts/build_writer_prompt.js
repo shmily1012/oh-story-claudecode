@@ -44,7 +44,9 @@ const {
   trimCap,
   cleanBulletLines,
   scoreOverlap,
+  nameMatcher,
 } = require('./long_write_utils.js');
+const tracking = require('./tracking_commit.js');
 
 const OUTLINE_MUST = {
   目标情绪: ['目标情绪', '这一章要让读者感到什么'],
@@ -1738,30 +1740,20 @@ function recallEntityStateContext(project, chapter, outlineText, unitBlock) {
   );
   const lastCommitted = state && Number.isInteger(state.last_committed_chapter) ? state.last_committed_chapter : 0;
 
-  const countOccurrences = (text, needle) => {
-    if (!text || !needle) return 0;
-    let count = 0;
-    let pos = 0;
-    while (true) {
-      const idx = text.indexOf(needle, pos);
-      if (idx < 0) break;
-      count += 1;
-      pos = idx + needle.length;
-    }
-    return count;
-  };
+  const allNames = [...new Set([...Object.keys(trackedChars), ...staticRoleFiles.keys()])];
+  const countName = nameMatcher(allNames);
   const sceneCastBlock = outlineOnly
     .split(/\r?\n/)
     .filter((ln) => /(?:出场顺序|第一场|第二场|第三场|分场|关系与信息差)/.test(ln))
     .join('\n');
 
   const rankedCandidates = [];
-  for (const name of new Set([...Object.keys(trackedChars), ...staticRoleFiles.keys()])) {
+  for (const name of allNames) {
     if (name.length < 2) continue;
-    const outlineHits = countOccurrences(outlineOnly, name);
-    const unitHits = countOccurrences(unitOnly, name);
+    const outlineHits = countName(outlineOnly, name);
+    const unitHits = countName(unitOnly, name);
     if (outlineHits === 0 && unitHits === 0) continue;
-    const inCast = sceneCastBlock.includes(name) ? 1 : 0;
+    const inCast = countName(sceneCastBlock, name) > 0 ? 1 : 0;
     const isTracked = Object.prototype.hasOwnProperty.call(trackedChars, name);
     const isDebut = outlineHits > 0 && !isTracked && staticRoleFiles.has(name);
     const score =
@@ -1830,7 +1822,7 @@ function recallEntityStateContext(project, chapter, outlineText, unitBlock) {
     if (!row || row.status !== '已埋' || !row.summary) continue;
     const planned = Number.isInteger(row.planned_resolution_chapter) ? row.planned_resolution_chapter : null;
     const approaching = planned !== null && planned <= chapter + 3;
-    const entityHit = [...inSceneNames].some((n) => row.summary.includes(n));
+    const entityHit = [...inSceneNames].some((n) => countName(row.summary, n) > 0);
     const kwScore = scoreOverlap(row.summary, haystack);
     const score = (approaching ? 12 : 0) + (entityHit ? 6 : 0) + kwScore + (impScore[row.importance] || 1);
     if (approaching || entityHit || kwScore >= 3) {
@@ -2160,6 +2152,17 @@ function learnHeadingForm(project, chapter, title) {
   };
 }
 
+function previousTitleDrift(project, chapter) {
+  if (chapter <= 1) return null;
+  let state;
+  try {
+    state = tracking.loadState(project);
+  } catch {
+    return null;
+  }
+  return tracking.outlineTitleDrift(project, chapter - 1, state.imported_through_chapter);
+}
+
 function build(project, chapter, report, options = {}) {
   const allowGap = Boolean(options && options.allowGap);
   const errors = [];
@@ -2188,6 +2191,14 @@ function build(project, chapter, report, options = {}) {
   }
   if (title.includes('/') || title.includes('\\')) {
     return { prompt: null, errors: ['章名不能包含路径分隔符'] };
+  }
+
+  const staleChapter = previousTitleDrift(project, chapter);
+  if (staleChapter) {
+    report.push(
+      `上一章正文还是旧剧情，下面带入的结尾和人物近况不能用：${tracking.describeTitleDrift(staleChapter)}。` +
+        '先跑 tracking_commit.js check，按提醒问作者重写哪几章、要不要退回追踪，处理完再重新组装'
+    );
   }
 
   const rootLine = workspaceLine(project);

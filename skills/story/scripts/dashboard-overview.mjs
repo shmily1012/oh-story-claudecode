@@ -484,7 +484,7 @@ function threadTableRows(lines, scan, path, { statusColumn = false } = {}) {
       threads.push({
         id: (/[A-Za-z]{1,4}-?\d+/.exec(idCell) || [idCell.trim()])[0],
         summary: clip(summary, 200),
-        planted: firstChapter(plantedText),
+        planted: firstChapter(plantedText) ?? chapterRange(plantedText)?.start ?? null,
         plantedText: isPlaceholder(plantedText) ? "" : plantedText,
         plannedChapter: resolutionChapter(plannedText),
         plannedText: isPlaceholder(plannedText) ? "" : clip(plannedText, 200),
@@ -542,13 +542,30 @@ export function threadCategory(thread, currentChapter, { committed = false } = {
   return "open";
 }
 
+function sharedPairs(left, right) {
+  const pairs = (value) => {
+    const text = [...value.replace(/[^\p{Script=Han}A-Za-z0-9]/gu, "")];
+    return new Set(text.slice(1).map((character, index) => text[index] + character));
+  };
+  const other = pairs(right);
+  return [...pairs(left)].filter((pair) => other.has(pair)).length;
+}
+
+// 同一个编号、埋的章不同、内容又几乎没有共同字眼：卷纲里计划的和写作时登记的是两条伏笔，只是撞了号。
+function differentThread(tracked, planned) {
+  if (tracked.planted === null || planned.planted === null || tracked.planted === planned.planted) return false;
+  if (rangeContains(chapterRange(planned.plantedText), tracked.planted)) return false;
+  return sharedPairs(tracked.summary, planned.summary) < 3;
+}
+
 // groups: [{ rows, scoped }]。卷纲里的编号可能每卷从 F001 重新排（scoped），
 // 只有和写作记录、伏笔总表里的编号对得上时才合并，否则按「文件 + 编号」各算一条。
 function mergeThreads(groups, currentChapter, options) {
   const merged = new Map();
   for (const { rows, scoped } of groups) for (const thread of rows) {
     const plainKey = thread.id || `${thread.path}:${thread.line}`;
-    const key = scoped && !merged.has(plainKey) ? `${thread.path}:${thread.id || thread.line}` : plainKey;
+    const numbered = merged.get(plainKey);
+    const key = scoped && (!numbered || differentThread(numbered, thread)) ? `${thread.path}:${thread.id || thread.line}` : plainKey;
     const existing = merged.get(key);
     if (!existing) {
       merged.set(key, { ...thread, plannedNote: "" });
