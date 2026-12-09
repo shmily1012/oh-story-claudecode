@@ -681,6 +681,13 @@ test("proseBlockReason, outlineIsEmpty, debt gate, trackingCheckpointIssue, and 
       fs.mkdirSync(path.join(root, "long/.story/link"), { recursive: true })
       fs.symlinkSync(path.join(root, "long/正文"), path.join(root, "long/.story/link/正文"))
       assert.match(core.proseBlockReason(root, path.join(root, "long/.story/link/正文/第030章_x.md")), /缺少细纲/)
+      const dangling = path.join(root, "long/.story/d/正文/第031章_x.md")
+      fs.mkdirSync(path.dirname(dangling), { recursive: true })
+      fs.symlinkSync(path.join(root, "long/正文/第031章_x.md"), dangling)
+      assert.match(core.proseBlockReason(root, dangling), /缺少细纲/)
+      fs.mkdirSync(path.join(root, "alias/.story/稿/正文"), { recursive: true })
+      fs.symlinkSync(path.join(root, "alias/.story/稿/正文"), path.join(root, "alias/正文"))
+      assert.match(core.proseBlockReason(root, path.join(root, "alias/正文/第001章_x.md")), /缺少细纲/)
     }
 
     // Prior-chapter toxic prose: softened from hard block to non-blocking pre-write advisory warning

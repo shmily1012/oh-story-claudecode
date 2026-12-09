@@ -784,10 +784,13 @@ function outlineIsEmpty(file) {
   return Array.from(body.replace(/[ \t\r\n\f\v\u3000]/g, "")).length < OUTLINE_MIN_CHARS
 }
 
-// 书内 .story/ 放备份与临时稿，不是另一本书的正文。先解析软链接，避免借 .story 下的链接写回 正文/。
+// 书内 .story/ 放备份与临时稿，不是另一本书的正文。字面路径和解析软链接后的路径都要在 .story 里，避免借链接写回 正文/。
 function isStoryInternalPath(root, absolute) {
-  const relative = path.relative(canonicalPath(root), canonicalPath(absolute))
-  return relative.split(path.sep).includes(".story")
+  try {
+    if (fs.lstatSync(absolute).isSymbolicLink()) return false
+  } catch {}
+  const inside = (from, to) => path.relative(from, to).split(path.sep).includes(".story")
+  return inside(path.resolve(root), path.resolve(absolute)) && inside(canonicalPath(root), canonicalPath(absolute))
 }
 
 function proseBlockReason(root, absolute) {

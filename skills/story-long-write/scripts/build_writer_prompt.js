@@ -6,7 +6,7 @@
  * 用法:
  *   node build_writer_prompt.js --project <书目录> --chapter N [--out [<文件>]]
  * `--out` 不带路径时留档到 `<书目录>/.story/work/第NNN章/writer_prompt.md`。
- * stdout 分两区：`===` 分隔线以上为 prompt 正文，以下为核对报告（不进 prompt）。
+ * 不带 `--out` 时 stdout 分两区：`===` 分隔线以上为 prompt 正文，以下为核对报告；带 `--out` 时只有核对报告。
  * Exit: 0 = 骨架已输出；2 = 必在输入缺失或无效。
  */
 
@@ -636,18 +636,32 @@ function matchGenreCards(project) {
 
 const CROSS_GENRE_CUE_RE = /不同题材|异题材|跨题材|不借[^，。；|\n]*文风|不读[^，。；|\n]*文风|仅借结构/;
 
-// 作者明说要学这本书的文风时，题材不同也给原文例段。登记模板的提示语「语感与本书差异」不算。
-const STYLE_BORROW_RE =
-  /(?:文风|写作风格)[^，。；|\n不别勿]{0,4}对标|(?<![不别勿])(?:借|学|参考)[^，。；|\n不别勿]{0,12}(?:文风|语感|口吻|笔法|写作风格)(?!与本书)/;
+// 作者明说要学（或明说不学）这本书的文风时听作者的：'borrow' / 'refuse' / ''。先看否定；登记模板的提示语「语感与本书差异」两边都不算。
+const STYLE_NOUN = '(?:文风|写作风格|语感|口吻|笔法)(?!与本书|的)';
+const STYLE_VERB = '(?:借|学|参考|模仿)';
+const STYLE_REFUSE_RE = new RegExp(
+  `(?:不(?![只仅光但])|别|勿|无需|避免|没必要)[^，。；]{0,4}(?:借|学|参考|模仿|读|用)[^，。；]{0,8}${STYLE_NOUN}` +
+    `|${STYLE_NOUN}[^，。；]{0,4}(?:不(?![只仅光但])|别|勿|无需|除外)|(?:而非|除了|而不是)[^，。；]{0,6}${STYLE_NOUN}`
+);
+const STYLE_BORROW_RE = new RegExp(`(?:文风|写作风格)[^，。；]{0,4}对标|${STYLE_VERB}[^，。；]{0,12}${STYLE_NOUN}`);
+
+function styleIntent(text) {
+  const clauses = String(text || '')
+    .replace(/大学|文学|科学|学校|学院|学生/g, '')
+    .replace(/[,;|\n]/g, '；');
+  if (STYLE_REFUSE_RE.test(clauses)) return 'refuse';
+  return STYLE_BORROW_RE.test(clauses) ? 'borrow' : '';
+}
 
 function isPrimaryBenchmarkCrossGenre(project, primaryBench, matchedCards = null) {
   if (!project || !primaryBench) return { cross: false, reason: '' };
   const profileText = stripHtmlComments(readText(path.join(project, '设定', '题材定位.md'))) || '';
   const explicitLine = /^[ \t>]*(?:[-*+][ \t]*)?\**主对标书\**[ \t]*[：:][ \t]*(.*)$/m.exec(profileText);
-  if (explicitLine && CROSS_GENRE_CUE_RE.test(explicitLine[1])) {
+  const explicitStyle = styleIntent(explicitLine && explicitLine[1]);
+  if (explicitLine && (CROSS_GENRE_CUE_RE.test(explicitLine[1]) || explicitStyle === 'refuse')) {
     return { cross: true, reason: '主对标书标明跨题材/不借文风' };
   }
-  const explicitBorrow = Boolean(explicitLine && STYLE_BORROW_RE.test(explicitLine[1]));
+  const explicitBorrow = explicitStyle === 'borrow';
 
   let rowGenreText = '';
   const secMatch = /^##[ \t]*对标登记[^\n]*\n([\s\S]*?)(?=^##[ \t]|$(?![\r\n]))/m.exec(profileText);
@@ -668,10 +682,11 @@ function isPrimaryBenchmarkCrossGenre(project, primaryBench, matchedCards = null
       const cands = benchmarkNameCandidates(cells[0]);
       if (cands.includes(primaryBench.name)) {
         const joined = cells.join(' ');
-        if (CROSS_GENRE_CUE_RE.test(joined)) {
+        const rowStyle = styleIntent(cells.slice(1).join('；'));
+        if (CROSS_GENRE_CUE_RE.test(joined) || rowStyle === 'refuse') {
           return { cross: true, reason: '对标登记标明跨题材/不借文风' };
         }
-        if (explicitBorrow || /同题材/.test(joined) || STYLE_BORROW_RE.test(joined)) {
+        if (explicitBorrow || /同题材/.test(joined) || rowStyle === 'borrow') {
           return { cross: false, reason: '' };
         }
         if (genreCol >= 0 && cells[genreCol] && !/^\{.*\}$/.test(cells[genreCol])) {

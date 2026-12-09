@@ -2427,6 +2427,14 @@ console.log('V5_SLICE_UNIT_OK');
             ('雾港旧事', '学设定别学文风', False),
             ('雾港旧事', '只借体系，不借文风', False),
             ('雾港旧事', '借鉴节奏/卖点/语感与本书差异', False),
+            ('雾港旧事', '借途径体系、叙述口吻和悬念安排；人物原创', True),
+            ('雾港旧事', '模仿它的口吻', True),
+            ('雾港旧事', '不只学结构，也学笔法', True),
+            ('雾港旧事', '只借结构，不要学它的文风', False),
+            ('雾港旧事', '借鉴节奏而非文风', False),
+            ('雾港旧事', '参考结构、文风不参考', False),
+            ('雾港旧事', '借开篇节奏（文风除外）', False),
+            ('雾港旧事', '参考大学校园口吻的反差梗', False),
         ]:
             with self.subTest(bench=bench, use=use):
                 self.set_profile('官场商战', '男频', bench, extra=table.format(use=use))

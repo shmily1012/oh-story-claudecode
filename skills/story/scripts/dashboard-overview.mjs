@@ -542,20 +542,21 @@ export function threadCategory(thread, currentChapter, { committed = false } = {
   return "open";
 }
 
-function sharedPairs(left, right) {
-  const pairs = (value) => {
-    const text = [...value.replace(/[^\p{Script=Han}A-Za-z0-9]/gu, "")];
-    return new Set(text.slice(1).map((character, index) => text[index] + character));
-  };
-  const other = pairs(right);
-  return [...pairs(left)].filter((pair) => other.has(pair)).length;
+function characterPairs(value) {
+  const text = [...value.replace(/[^\p{Script=Han}A-Za-z0-9]/gu, "")];
+  return new Set(text.slice(1).map((character, index) => text[index] + character));
 }
 
 // 同一个编号、埋的章不同、内容又几乎没有共同字眼：卷纲里计划的和写作时登记的是两条伏笔，只是撞了号。
 function differentThread(tracked, planned) {
   if (tracked.planted === null || planned.planted === null || tracked.planted === planned.planted) return false;
-  if (rangeContains(chapterRange(planned.plantedText), tracked.planted)) return false;
-  return sharedPairs(tracked.summary, planned.summary) < 3;
+  const range = chapterRange(planned.plantedText);
+  if (rangeContains(range, tracked.planted)) return false;
+  // 提前或推迟几章埋很常见；隔得远才看内容，内容短的门槛跟着降。
+  if (Math.abs(tracked.planted - planned.planted) <= 3) return false;
+  const [left, right] = [characterPairs(tracked.summary), characterPairs(planned.summary)];
+  const shared = [...left].filter((pair) => right.has(pair)).length;
+  return shared < Math.min(3, Math.ceil(Math.min(left.size, right.size) / 2));
 }
 
 // groups: [{ rows, scoped }]。卷纲里的编号可能每卷从 F001 重新排（scoped），

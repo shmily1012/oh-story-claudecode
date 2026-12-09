@@ -21,7 +21,7 @@
 ### 单章执行流程
 
 1. **取纲与上下文**：读 `大纲/细纲_第{N}章.md` + 跑 `outline_view.js --chapter {N} {卷纲路径}`（不整读卷纲）+ `tracking_commit.js check` + 读 `追踪/上下文.md` 全 7 栏与细纲点名设定。
-2. **组装提示词与上文资料**：跑 `build_writer_prompt.js --project {书目录} --chapter {N} --out`（报告走 stdout；exit 2 修完重跑；自写查对标跑 `recall_long_benchmark.js --stage draft --chapter {N}`）。正文只吃语感与连续性（好句与复盘留 `--stage revise`），自动带出场近况、伏笔、原文例段与精简避坑；**动笔前必读 1–2 段原文例段**校准语感。
+2. **组装提示词与上文资料**：跑 `build_writer_prompt.js --project {书目录} --chapter {N} --out`（stdout 是核对报告，自写也先读完留档文件；exit 2 修完重跑；自写查对标跑 `recall_long_benchmark.js --stage draft --chapter {N}`）。正文只吃语感与连续性（好句与复盘留 `--stage revise`），自动带出场近况、伏笔、原文例段与精简避坑；**动笔前必读 1–2 段原文例段**校准语感。
 3. **写正文**：整章一次写完即停。已部署 `narrative-writer` 时按子代理派发手册派发；主会话自写时同步列新增物申报表（无写 `0`）。
 4. **写后检测**：跑 `storyctl.js chapter check --project {书目录} --chapter {N} --fix-punctuation --plain`（内置 `check-ai-patterns.js` 与 `check-degeneration.js`）。
    - 硬阻断项（退化/复读/截断/工程词）与 S1/S2 冲突必须清零；`review_required` 逐条看原文，真属 AI 腔则改，确属网文卖点/剧情需要保留则提交时附 `--ack <rule-id>:<理由>`。作者明确要求本章跳过检查时，可在标题行下加 `<!-- 去味:跳过 -->`。
