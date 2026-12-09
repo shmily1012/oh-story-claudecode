@@ -2,7 +2,7 @@
 
 Status: implemented
 Date: 2026-11-26
-Related: [长篇写作 skill 从零重建最小版（已否决）](../../../rejected/architecture/2026-11-02-long-write-minimal-rebuild.md)、[网文笔法精修、28 份题材包去毒与确定性守卫加固](2026-11-24-elite-craft-and-detector-hardening.md)、[长短篇写作套件全量语料校准](2026-11-12-long-write-corpus-calibration.md)
+Related: [长篇写作 skill 从零重建最小版（已否决）](../../../rejected/architecture/2026-11-02-long-write-minimal-rebuild.md)、[网文笔法精修、28 份题材包去毒与确定性守卫加固](2026-11-24-elite-craft-and-detector-hardening.md)、[长短篇写作套件全量语料校准](2026-11-12-long-write-corpus-calibration.md)、[新增「年代官场后宫」题材包（案例片段为原创示范的例外）](../feature/2026-12-08-era-officialdom-harem-genre-pack.md)
 
 ## Problem
 

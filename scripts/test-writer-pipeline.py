@@ -438,6 +438,29 @@ class PipelineTests(unittest.TestCase):
             with self.subTest(alias=alias):
                 self.put('设定/题材定位.md', f'# 题材定位\n- 题材类型：{alias}\n')
                 self.assertIn(f"主题材 {cards / expected}", self.build().stdout)
+        # 年代官场后宫：整词别名与拆开写的组合词都落新包；单写官场、年代乡村、年代军婚等仍归原包。
+        era_pack = '年代官场后宫.md'
+        for line in ['年代官场后宫', '重生官场多女主', '官场后宫', '年代官场', '八零官场 / 重生',
+                     '官场 / 年代 / 多女主', '重生 / 仕途 / 后宫', '年代重生 / 官场', '权力巅峰 · 红颜']:
+            with self.subTest(era_hit=line):
+                self.put('设定/题材定位.md', f'# 题材定位\n- 题材类型：{line}\n')
+                out = self.build().stdout
+                self.assertIn(f"主题材 {cards / era_pack}", out)
+                self.assertNotIn(str(cards / '女频年代军婚.md'), out)
+        self.put('设定/题材定位.md', '# 题材定位\n- 主类型：官场\n- 子类型：年代、多女主\n')
+        self.assertIn(f"主题材 {cards / era_pack}", self.build().stdout)
+        for line, main in [('官场', '官场商战职场.md'), ('官场商战', '官场商战职场.md'),
+                           ('选调生 / 权力巅峰', '官场商战职场.md'), ('重生官场', '官场商战职场.md'),
+                           ('男频年代乡村', '男频年代乡村.md'), ('赶山打猎 / 九零创业', '男频年代乡村.md'),
+                           ('年代军婚', '女频年代军婚.md'), ('女频年代 / 军婚 / 官场', '女频年代军婚.md'),
+                           ('都市日常 / 多女主', '都市日常神豪.md'),
+                           ('历史架空 / 官场 / 后宫', '历史架空权谋.md'),
+                           ('古言宅斗 / 后宫晋升 / 仕途', '古言宅斗重生.md')]:
+            with self.subTest(era_miss=line):
+                self.put('设定/题材定位.md', f'# 题材定位\n- 题材类型：{line}\n')
+                out = self.build().stdout
+                self.assertIn(f"主题材 {cards / main}", out)
+                self.assertNotIn(era_pack, out)
         # 匹配不到时给通用长篇兜底包，和命中走同一条路（同一行点名包的路径）。
         self.put('设定/题材定位.md', '# 题材定位\n- 题材类型：蒸汽朋克考古\n')
         out = self.build().stdout
@@ -1073,9 +1096,9 @@ class PipelineTests(unittest.TestCase):
         self.assertEqual(res_surv.returncode, 0, res_surv.stderr)
         self.assertIn('主流派包：agent-references/genre-styles/末世规则科幻.md', res_surv.stdout)
 
-        # 全量 22 长篇 + 14 短篇流派包跨包别名唯一性校验，以及 2 个新增短篇流派包过构思契约检查。
+        # 全量 23 长篇 + 14 短篇流派包跨包别名唯一性校验，以及 2 个新增短篇流派包过构思契约检查。
         for kind, directory, expected_count in (
-            ('long', ROOT / 'skills/story-long-write/references/genre-styles', 22),
+            ('long', ROOT / 'skills/story-long-write/references/genre-styles', 23),
             ('short', ROOT / 'skills/story-short-write/references/genre-styles', 14),
         ):
             files = sorted(directory.glob('*.md'))

@@ -511,7 +511,7 @@ const FEMALE_GENRE_CARDS = new Set([
 const MALE_GENRE_CARDS = new Set([
   '传统玄幻仙侠.md', '玄幻脑洞反套路.md', '都市高武异能.md', '都市脑洞系统.md',
   '都市日常神豪.md', '历史架空权谋.md', '动漫男频衍生.md', '官场商战职场.md', '男频年代乡村.md',
-  '末世规则科幻.md', '西幻游戏同人.md',
+  '末世规则科幻.md', '西幻游戏同人.md', '年代官场后宫.md',
 ]);
 
 function detectChannelAffinity(profileText, rawGenre) {
@@ -553,6 +553,19 @@ function genreChannelTier(cardBasename, affinity, isStrictBl = false) {
 }
 
 const UMBRELLA_ALIASES = new Set(['幻想言情', '现代言情', '古代言情']);
+
+// 作者把题材拆成几个词分开写（「官场 / 年代 / 多女主」）时，单个词各自落在别的包上，
+// 合起来才是这一类；两组词都出现就把对应的包提到主包。古代朝堂与女频书不适用。
+const COMBO_GENRE_ROUTES = [
+  {
+    card: '年代官场后宫.md',
+    all: [
+      /官场|仕途|权力巅峰|体制内|选调生/,
+      /后宫|多女主|红颜|年代|[七八九]零|[789]0年代|[七八九]十年代/,
+    ],
+    unless: /古代|古言|架空|王朝|朝堂|宫斗|宅斗|后宫晋升/,
+  },
+];
 
 function matchGenreCardsFromText(rawText, contextText = '') {
   const raw = String(rawText || '').toLowerCase().trim();
@@ -625,6 +638,20 @@ function matchGenreCardsFromText(rawText, contextText = '') {
   }
   if (filtered.length > 1 && BL_GENRE_CARDS.has(path.basename(filtered[0].card))) {
     filtered = [filtered[0], ...filtered.slice(1).filter((h) => !FEMALE_GENRE_CARDS.has(path.basename(h.card)))];
+  }
+  if (affinity !== 'female') {
+    for (const route of COMBO_GENRE_ROUTES) {
+      if (!route.all.every((re) => re.test(raw)) || route.unless.test(raw)) continue;
+      const card = cards.find((c) => path.basename(c) === route.card);
+      if (!card || (filtered.length && path.basename(filtered[0].card) === route.card)) continue;
+      const own = hits.find((h) => h.card === card);
+      const meta = (readText(card) || '').split('---')[1] || '';
+      const level = own ? own.level : (/^confidence:\s*(\w+)/m.exec(meta) || [])[1] || 'low';
+      filtered = [
+        { card, level },
+        ...filtered.filter((h) => h.card !== card && !FEMALE_GENRE_CARDS.has(path.basename(h.card))),
+      ];
+    }
   }
   return filtered.length ? filtered.slice(0, 2).map((h) => [h.card, h.level]) : fallback;
 }
